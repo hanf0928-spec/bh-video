@@ -105,6 +105,20 @@
   const cosBatchStatus = document.getElementById("cosBatchStatus");
   const cosBatchPreview = document.getElementById("cosBatchPreview");
 
+  // ---- COS credentials config panel ----
+  const cosConfigState = document.getElementById("cosConfigState");
+  const cosCfgSecretId = document.getElementById("cosCfgSecretId");
+  const cosCfgSecretKey = document.getElementById("cosCfgSecretKey");
+  const cosCfgRegion = document.getElementById("cosCfgRegion");
+  const cosCfgBucket = document.getElementById("cosCfgBucket");
+  const cosCfgUrlMode = document.getElementById("cosCfgUrlMode");
+  const cosCfgScheme = document.getElementById("cosCfgScheme");
+  const cosCfgTtl = document.getElementById("cosCfgTtl");
+  const cosCfgCdnDomain = document.getElementById("cosCfgCdnDomain");
+  const cosCfgSaveBtn = document.getElementById("cosCfgSaveBtn");
+  const cosCfgReloadBtn = document.getElementById("cosCfgReloadBtn");
+  const cosCfgStatus = document.getElementById("cosCfgStatus");
+
   /* ---------- Token helpers ---------- */
   function getToken() {
     try {
@@ -195,7 +209,10 @@
     });
     tabOverview.hidden = name !== "overview";
     tabLibrary.hidden = name !== "library";
-    if (name === "library") loadLibrary();
+    if (name === "library") {
+      loadLibrary();
+      loadCosConfig();
+    }
   }
   tabs.forEach(function (t) {
     t.addEventListener("click", function () {
@@ -788,6 +805,99 @@
       .catch(function (err) {
         cb(false, "请求异常：" + (err && err.message));
       });
+  }
+
+  /* ---------- COS credentials config ---------- */
+  function loadCosConfig() {
+    if (!cosCfgSaveBtn) return;
+    cosConfigState.textContent = "加载中…";
+    fetch("/api/admin/cos_config", {
+      headers: { Authorization: "Bearer " + getToken() },
+    })
+      .then(function (r) {
+        if (r.status === 401) {
+          showLogin();
+          throw new Error("登录已过期");
+        }
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        const cfg = (data && data.config) || null;
+        if (!cfg) {
+          cosConfigState.textContent = "未配置";
+          return;
+        }
+        cosCfgSecretId.value = cfg.secret_id || "";
+        // Never pre-fill the real secret — leaving it blank means "keep
+        // the saved one" on next submit (see server.py _save_cos_config).
+        cosCfgSecretKey.value = "";
+        cosCfgSecretKey.placeholder = cfg.has_secret_key
+          ? "已设置 " + (cfg.secret_key_hint || "••••") + "（留空则保持不变）"
+          : "留空则保持不变";
+        cosCfgRegion.value = cfg.region || "ap-guangzhou";
+        cosCfgBucket.value = cfg.bucket || "";
+        cosCfgUrlMode.value = cfg.url_mode || "signed";
+        cosCfgScheme.value = cfg.scheme || "https";
+        cosCfgTtl.value = cfg.signed_url_ttl || 604800;
+        cosCfgCdnDomain.value = cfg.cdn_domain || "";
+        cosConfigState.textContent = cfg.configured ? "已配置" : "未配置（字段不完整）";
+      })
+      .catch(function (err) {
+        if (err && err.message === "登录已过期") return;
+        cosConfigState.textContent = "加载失败";
+      });
+  }
+
+  if (cosCfgSaveBtn) {
+    cosCfgSaveBtn.addEventListener("click", function () {
+      cosCfgStatus.textContent = "";
+      cosCfgStatus.className = "upload-status";
+      const body = {
+        secret_id: (cosCfgSecretId.value || "").trim(),
+        secret_key: cosCfgSecretKey.value || "", // blank = keep existing
+        region: (cosCfgRegion.value || "").trim(),
+        bucket: (cosCfgBucket.value || "").trim(),
+        url_mode: cosCfgUrlMode.value,
+        scheme: cosCfgScheme.value,
+        signed_url_ttl: Number(cosCfgTtl.value) || 604800,
+        cdn_domain: (cosCfgCdnDomain.value || "").trim(),
+      };
+      cosCfgSaveBtn.disabled = true;
+      fetch("/api/admin/cos_config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + getToken(),
+        },
+        body: JSON.stringify(body),
+      })
+        .then(function (r) {
+          return r.json().then(function (d) {
+            return { ok: r.ok, d: d };
+          });
+        })
+        .then(function (res) {
+          cosCfgSaveBtn.disabled = false;
+          if (!res.ok || !res.d || !res.d.ok) {
+            cosCfgStatus.textContent =
+              "保存失败：" + ((res.d && res.d.error) || "未知错误");
+            cosCfgStatus.className = "upload-status err";
+            return;
+          }
+          cosCfgStatus.textContent = "保存成功";
+          cosCfgStatus.className = "upload-status ok";
+          loadCosConfig();
+        })
+        .catch(function (err) {
+          cosCfgSaveBtn.disabled = false;
+          cosCfgStatus.textContent = "请求异常：" + (err && err.message);
+          cosCfgStatus.className = "upload-status err";
+        });
+    });
+  }
+
+  if (cosCfgReloadBtn) {
+    cosCfgReloadBtn.addEventListener("click", loadCosConfig);
   }
 
   /* ---------- Library list ---------- */

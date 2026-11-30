@@ -508,7 +508,8 @@
   grid-column: 1 / -1;
 }
 
-.form-field input {
+.form-field input,
+.form-field select {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -519,7 +520,8 @@
   transition: border-color var(--transition);
 }
 
-.form-field input:focus {
+.form-field input:focus,
+.form-field select:focus {
   border-color: var(--accent);
 }
 

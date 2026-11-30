@@ -34,6 +34,8 @@ GET  /api/likes                — per-series like counts + whether caller alrea
 POST /api/likes/toggle         — toggle like for one series (dedup by caller IP).
 POST /api/admin/login          — password-gated login, returns a token.
 GET  /api/admin/overview       — aggregated dashboard payload (token req.).
+GET  /api/admin/cos_config     — current COS config, secret masked (token req.).
+POST /api/admin/cos_config     — save COS config (secret_id/key/region/bucket/…) (token req.).
 
 Every page GET (text/html) is also treated as a "visit" and the client
 IP is added to the UV set for today in visits.json.
@@ -471,6 +473,107 @@ def _load_cos_config():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+_cos_config_lock = threading.Lock()
+
+
+def _save_cos_config(payload):
+    """
+    Validate + persist cos_config.json from an admin-submitted payload.
+
+    `secret_key` is special-cased: an empty/omitted value means "keep the
+    currently-saved secret" (so the admin UI never needs to redisplay the
+    real secret just to leave it unchanged) rather than wiping it out.
+
+    Returns (cleaned_config_dict, error_message_or_None).
+    """
+    if not isinstance(payload, dict):
+        return None, "expected JSON object"
+
+    with _cos_config_lock:
+        existing = _load_cos_config()
+
+        secret_id = _clean_str(payload.get("secret_id"), 256)
+        region = _clean_str(payload.get("region"), 64) or "ap-guangzhou"
+        bucket = _clean_str(payload.get("bucket"), 256)
+        scheme = _clean_str(payload.get("scheme"), 8).lower() or "https"
+        if scheme not in ("https", "http"):
+            return None, "scheme 必须是 https 或 http"
+        url_mode = _clean_str(payload.get("url_mode"), 16).lower() or "signed"
+        if url_mode not in ("signed", "public"):
+            return None, "url_mode 必须是 signed 或 public"
+        cdn_domain = _clean_str(payload.get("cdn_domain"), 256)
+
+        try:
+            ttl_raw = payload.get("signed_url_ttl")
+            signed_url_ttl = int(ttl_raw) if ttl_raw not in (None, "") else 604800
+        except (TypeError, ValueError):
+            return None, "signed_url_ttl 必须是数字（秒）"
+        if signed_url_ttl <= 0 or signed_url_ttl > 30 * 24 * 3600:
+            return None, "signed_url_ttl 超出合理范围（1 ~ 2592000 秒）"
+
+        secret_key_in = payload.get("secret_key")
+        if secret_key_in:
+            secret_key = _clean_str(secret_key_in, 256)
+        else:
+            # Blank in the form → caller wants to keep the existing secret.
+            secret_key = existing.get("secret_key", "")
+
+        if not secret_id or not secret_key or not bucket:
+            return None, "secret_id / secret_key / bucket 均为必填"
+
+        cleaned = {
+            "secret_id": secret_id,
+            "secret_key": secret_key,
+            "region": region,
+            "bucket": bucket,
+            "scheme": scheme,
+            "url_mode": url_mode,
+            "signed_url_ttl": signed_url_ttl,
+            "cdn_domain": cdn_domain,
+        }
+
+        tmp_path = COS_CONFIG_FILE + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(cleaned, f, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(tmp_path, COS_CONFIG_FILE)
+        except OSError as e:
+            return None, "写入 cos_config.json 失败: %s" % e
+
+    # Credentials changed — drop the cached COS client so the next call
+    # to _get_cos_client() picks up the new values immediately.
+    with _cos_client_lock:
+        _cos_client_cache["sig"] = None
+        _cos_client_cache["client"] = None
+
+    return cleaned, None
+
+
+def _mask_cos_config_for_display(cfg):
+    """
+    Project a saved cos_config dict into a safe shape for the admin UI:
+    `secret_key` is never echoed back in full, only whether one is on
+    file (and its last 4 characters, for a sanity-check "is this the
+    right key" glance) — leaving the field blank in the form means
+    "keep the current secret" on next save (see _save_cos_config).
+    """
+    secret_key = cfg.get("secret_key") or ""
+    return {
+        "configured": bool(
+            cfg.get("secret_id") and secret_key and cfg.get("bucket")
+        ),
+        "secret_id": cfg.get("secret_id", ""),
+        "has_secret_key": bool(secret_key),
+        "secret_key_hint": ("••••" + secret_key[-4:]) if len(secret_key) >= 4 else "",
+        "region": cfg.get("region", "ap-guangzhou"),
+        "bucket": cfg.get("bucket", ""),
+        "scheme": cfg.get("scheme", "https"),
+        "url_mode": cfg.get("url_mode", "signed"),
+        "signed_url_ttl": cfg.get("signed_url_ttl", 604800),
+        "cdn_domain": cfg.get("cdn_domain", ""),
+    }
 
 
 def _get_cos_client():
@@ -1484,6 +1587,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/admin/overview":
             return self._handle_admin_overview()
+        if path == "/api/admin/cos_config":
+            return self._handle_admin_cos_config_get()
 
         # Any navigation to a .html page (or "/") counts as a visit for
         # today's UV ledger. Note: static assets like .js/.css/.png are
@@ -1516,6 +1621,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return self._handle_ads_track()
         if path == "/api/admin/login":
             return self._handle_admin_login()
+        if path == "/api/admin/cos_config":
+            return self._handle_admin_cos_config_post()
         if path == "/api/cos/preview":
             return self._handle_cos_preview()
         if path == "/api/cos/import":
@@ -1916,6 +2023,38 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         self._send_json(
             HTTPStatus.OK,
             {"ok": True, "token": token, "ttl": ADMIN_TOKEN_TTL},
+        )
+
+    # ---- /api/admin/cos_config GET/POST -----------------------------------
+    def _handle_admin_cos_config_get(self):
+        """Return the current COS config for the admin UI (secret masked)."""
+        ok, err = self._auth_admin()
+        if not ok:
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+        with _cos_config_lock:
+            cfg = _load_cos_config()
+        self._send_json(
+            HTTPStatus.OK, {"ok": True, "config": _mask_cos_config_for_display(cfg)}
+        )
+
+    def _handle_admin_cos_config_post(self):
+        """Save the COS config submitted from the admin 'COS 配置' form."""
+        ok, err = self._auth_admin()
+        if not ok:
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+        payload, err = self._read_json_body(4096)
+        if err:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, err)
+            return
+        cleaned, verr = _save_cos_config(payload)
+        if verr:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, verr)
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "config": _mask_cos_config_for_display(cleaned)},
         )
 
     # ---- /api/cos/preview POST -------------------------------------------
