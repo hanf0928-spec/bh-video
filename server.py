@@ -50,6 +50,7 @@ import datetime
 import functools
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -69,6 +70,39 @@ LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
+
+# IP ranges we trust to set an honest `X-Forwarded-For` header: Tencent
+# Cloud CDN edge nodes (kept in sync with deploy/nginx-bh-video.conf's
+# `set_real_ip_from` list) plus loopback/private ranges for local
+# testing and the nginx-in-front deployment (where nginx itself becomes
+# the direct TCP peer). ANY OTHER direct peer is untrusted: we ignore
+# whatever X-Forwarded-For value it sends (trivially forgeable by the
+# requester) and use the raw TCP connection's address instead — see
+# _client_ip() below.
+TRUSTED_PROXY_NETS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in (
+        "101.226.0.0/16",
+        "119.147.0.0/16",
+        "120.198.0.0/16",
+        "180.153.0.0/16",
+        "183.60.0.0/16",
+        "36.248.0.0/16",
+        "58.250.0.0/16",
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+    )
+)
+
+
+def _is_trusted_proxy(ip_str):
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(ip in net for net in TRUSTED_PROXY_NETS)
 
 # File-extension buckets used when scanning a COS prefix for a drama series.
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".ts", ".m3u8", ".flv")
@@ -1507,24 +1541,46 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
 
     def _client_ip(self):
         """
-        Real client IP.
+        Real client IP, resolved the same way nginx's
+        `set_real_ip_from` + `real_ip_recursive on` would — because
+        whether or not nginx is actually in front of us right now, this
+        process must never blindly trust a client-supplied header.
 
-        We always sit behind a reverse proxy / CDN, so `self.client_address`
-        is just the upstream edge node (identical for every visitor) and
-        would collapse all users into one for UV / likes-dedup / etc.
+        `X-Forwarded-For` is just a regular HTTP request header: ANYONE
+        sending us a request can put ANY value in it. The only part of
+        a request nobody can forge is the actual TCP connection it
+        arrived on (`self.client_address`). So:
 
-        Spec: take the FIRST value of the `X-Forwarded-For` request
-        header. Header shape is `client, proxy1, proxy2, ...`, so the
-        leftmost value is the original client. If the header is missing
-        or empty we return "" rather than silently falling back to the
-        proxy address (otherwise all visitors would share the same hash).
+          1. If the *direct* peer (`self.client_address[0]`) is NOT one
+             of our known trusted hops (Tencent CDN edge ranges, or a
+             local reverse proxy on loopback/private IP) — ignore
+             X-Forwarded-For entirely and return the raw peer address.
+             This is what stops someone from hitting the origin/port
+             directly (bypassing the CDN) and self-declaring a fake IP
+             to inflate UV or dodge the likes-dedup.
+          2. If the direct peer IS trusted, walk `X-Forwarded-For`
+             (shape: `client, proxy1, proxy2, ...`) from the RIGHT,
+             skipping entries that are themselves trusted proxies. The
+             first (rightmost) entry that is NOT a trusted proxy is the
+             real client — exactly like nginx's recursive real_ip
+             resolution. If every entry turns out "trusted" (or the
+             header is missing), fall back to the direct peer.
+
+        This still works whichever architecture is live: CDN → nginx →
+        Python (nginx resolves it and passes a clean single-hop header
+        down), or CDN → Python directly (no nginx in front), or plain
+        local testing.
         """
+        peer = self.client_address[0] if self.client_address else ""
+        if not _is_trusted_proxy(peer):
+            return peer
+
         fwd = self.headers.get("X-Forwarded-For") or ""
-        if not fwd:
-            return ""
-        # Header may contain several values separated by commas; the
-        # first one is the original client.
-        return fwd.split(",")[0].strip()
+        hops = [h.strip() for h in fwd.split(",") if h.strip()]
+        for hop in reversed(hops):
+            if not _is_trusted_proxy(hop):
+                return hop
+        return peer
 
     def _bearer_token(self):
         auth = self.headers.get("Authorization") or ""
