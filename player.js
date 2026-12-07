@@ -734,7 +734,19 @@
 
     // Keep the shareable URL in sync with the newly active episode.
     syncUrlToEpisode(seriesId, epNum);
-    reportStat(seriesId, epNum, "open");
+
+    // One-shot "open" telemetry — same dedup pattern as the home feed's
+    // activateItem(). Without this guard, EVERY transition from
+    // inactive→active re-fires "open", including the natural back-and-
+    // forth scrolling of a vertical feed (momentum-scroll overshoot,
+    // user scrolling up to recheck the previous episode, etc.) — each
+    // bounce back into an already-seen card counted as a brand-new
+    // "open", which is why dashboard "opens" could run several times
+    // higher than real "plays" for the same traffic.
+    if (!item.dataset.openReported) {
+      item.dataset.openReported = "1";
+      reportStat(seriesId, epNum, "open");
+    }
 
     // One-shot resume from the home-feed hand-off: `?t=<seconds>`.
     const pendingStart = Number(item.dataset.pendingStart) || 0;
