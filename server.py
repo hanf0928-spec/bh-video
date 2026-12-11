@@ -78,7 +78,7 @@ EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 # frontend that expects a newer build than the backend reports shows a
 # warning instead of silently rendering numbers under the wrong
 # assumptions (that is how "day 10 vs hour 39" got past QA twice).
-API_BUILD = "2026-12-11-stats-dedup-2"
+API_BUILD = "2026-12-11-uv-first-visit"
 
 # File-extension buckets used when scanning a COS prefix for a drama series.
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".ts", ".m3u8", ".flv")
@@ -1167,9 +1167,10 @@ def _record_visit(ip):
         day_list.append(ip_hash)
         visits[day] = day_list
         _save_visits(visits)
-    # Hour bucket for the hour-level UV chart. Same visitor counted once
-    # per hour (an IP active at 10:00 and 11:00 counts in both buckets —
-    # that's what an hourly UV series is supposed to show).
+    # Hour bucket for the hour-level UV chart. UV granularity is one day,
+    # so a visitor is placed in the hour they FIRST arrived and never
+    # again that day — the hour buckets partition the day's visitors
+    # instead of overlapping them.
     _record_visit_hour(ip_hash)
     return True
 
@@ -1200,9 +1201,21 @@ def _save_visits_hourly(data):
 HOURLY_RETENTION_DAYS = 30
 
 def _record_visit_hour(ip_hash):
+    """
+    Place a first-time-today visitor into the current hour bucket.
+
+    UV is a daily figure: one IP counts once per day. The hour chart is
+    just that same set of people distributed over the hours they arrived
+    in, so a hash must never land in a second bucket on the same day. The
+    caller already filtered on the day bucket, but this also scans the
+    day's existing hour buckets — that closes the window where the day
+    file lost the hash (deploy/restore) while the hour buckets survived,
+    which would otherwise re-add the visitor at a later hour.
+    """
     if not ip_hash:
         return
     key = _this_hour_str()
+    day = key.split("T", 1)[0]
     cutoff = (
         datetime.datetime.utcnow()
         + datetime.timedelta(hours=8)
@@ -1210,17 +1223,82 @@ def _record_visit_hour(ip_hash):
     ).strftime("%Y-%m-%dT%H")
     with _visits_hourly_lock:
         data = _load_visits_hourly()
+        # Already placed somewhere today → keep the first arrival hour.
+        for k, hashes in data.items():
+            if (
+                isinstance(k, str)
+                and k.startswith(day + "T")
+                and isinstance(hashes, list)
+                and ip_hash in hashes
+            ):
+                return
         bucket = data.get(key)
         if not isinstance(bucket, list):
             bucket = []
-        if ip_hash in bucket:
-            return
         bucket.append(ip_hash)
         data[key] = bucket
         # Drop stale hour buckets so the file can't grow unbounded.
         for k in [k for k in data if not isinstance(k, str) or k < cutoff]:
             data.pop(k, None)
         _save_visits_hourly(data)
+
+def _normalize_hourly_first_visit():
+    """
+    Rewrite visits_hourly.json so each IP appears at most once per day,
+    in the earliest hour bucket it exists in.
+
+    Older data (and any day recorded before the daily-dedup rule) can
+    have one visitor spread across several hour buckets, which made the
+    hour totals exceed the day total. Collapsing each hash into its
+    earliest bucket keeps the chart's shape and makes the buckets a true
+    partition: sum(hours of a day) == that day's UV.
+
+    Day hashes with no hour bucket at all are attributed to that day's
+    earliest existing bucket, so the day and hour totals reconcile in
+    both directions. A day with no hour buckets is left alone (nothing
+    to place them in) — the day view stays authoritative there.
+
+    Idempotent; returns the number of hashes that moved or were dropped.
+    """
+    hv = _load_visits_hourly()
+    if not hv:
+        return 0
+    dv = _load_visits()
+
+    # Group the existing buckets per day, ascending by hour.
+    by_day = {}
+    for key in hv:
+        if isinstance(key, str) and "T" in key:
+            by_day.setdefault(key.split("T", 1)[0], []).append(key)
+    for keys in by_day.values():
+        keys.sort()
+
+    changed = 0
+    out = {}
+    for day, keys in by_day.items():
+        placed = set()
+        first_key = keys[0]
+        for key in keys:
+            kept = []
+            for ip_hash in hv.get(key) or []:
+                if not ip_hash or ip_hash in placed:
+                    changed += 1
+                    continue
+                placed.add(ip_hash)
+                kept.append(ip_hash)
+            out[key] = kept
+        # Hashes the day ledger knows about but no hour bucket does.
+        for ip_hash in dv.get(day) or []:
+            if ip_hash and ip_hash not in placed:
+                out[first_key].append(ip_hash)
+                placed.add(ip_hash)
+                changed += 1
+
+    if not changed:
+        return 0
+    with _visits_hourly_lock:
+        _save_visits_hourly(out)
+    return changed
 
 def _backfill_visits_from_hours():
     """
@@ -1646,11 +1724,11 @@ def _hourly_series(hours=24):
     Build the hour-level rollup the dashboard's "按小时" view renders.
 
     Returns a list of `hours` entries ascending, ending at the current
-    hour (UTC+8). UV per hour comes from visits_hourly.json — an IP is
-    counted once within that hour, so the same visitor browsing at 14:00
-    and again at 15:00 appears in both buckets (that is what an hourly
-    active-user series should show). Every other metric comes from
-    hourly.json.
+    hour (UTC+8). UV per hour comes from visits_hourly.json, which holds
+    each visitor in exactly ONE bucket per day — the hour they first
+    arrived. So a day's 24 buckets are a partition of that day's UV:
+    adding them up gives the day figure, not a "visitor-hours" total.
+    Every other metric comes from hourly.json.
 
     Each entry: { hour, label, uv, opens, plays, ends,
                  ad_impressions, ad_clicks, ad_ctr, likes }
@@ -3003,6 +3081,18 @@ def main():
                   % ", ".join(sorted(healed)))
     except Exception as e:  # noqa: BLE001 - never block startup
         print("[bh-video] visit backfill skipped: %s" % e)
+
+    # Collapse each visitor into their first hour of the day. UV is a
+    # daily figure, so a person must occupy exactly one hour bucket per
+    # day; data written under the old per-hour rule would otherwise keep
+    # inflating the hour totals above the day total forever.
+    try:
+        moved = _normalize_hourly_first_visit()
+        if moved:
+            print("[bh-video] normalised hour buckets to first-visit-per-day"
+                  " (%d entries moved)" % moved)
+    except Exception as e:  # noqa: BLE001 - never block startup
+        print("[bh-video] hour normalise skipped: %s" % e)
 
     server = ThreadingHTTPServer((bind, port), BHVideoHandler)
     print("BH-video server running at http://%s:%d/" % (bind, port))

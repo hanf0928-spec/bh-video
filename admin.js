@@ -949,10 +949,10 @@
         if (trendHint) {
           trendHint.textContent =
             trendGranularity === "hour"
-              ? "按小时统计 · 近 24 小时，同一 IP 每小时只记一次"
+              ? "按小时统计 · 近 24 小时，同一 IP 每天只记一次，计入当天首次访问的小时"
               : trendGranularity === "month"
               ? "按月统计 · UV 为当月每日去重人数之和"
-              : "按天统计 · 同一 IP 一天内多次访问只记一次";
+              : "按天统计 · 同一 IP 一天内多次访问只记一次；小时图按首次访问时间分配";
         }
       }
       renderTrend();
@@ -1144,7 +1144,7 @@
   // The backend must be at least as new as this page. If it isn't, the
   // UV totals silently fall back to bucket sums and the day/hour views
   // look like they disagree — so say it out loud instead.
-  const EXPECTED_API_BUILD = "2026-12-11-stats-dedup-2";
+  const EXPECTED_API_BUILD = "2026-12-11-uv-first-visit";
 
   function checkBuild(data) {
     if (!buildWarn) return;
