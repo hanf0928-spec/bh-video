@@ -16,10 +16,11 @@
 
   const TOKEN_KEY = "bhv.adminToken";
 
+  // Only LIVE ad slots are rendered here. bottom/float were retired
+  // (disabled in ads.js), so the backend no longer reports them either —
+  // keeping labels for them would just leave dead rows in the table.
   const AD_SLOT_LABELS = {
     top: "首部广告栏 (Top Banner)",
-    bottom: "尾部广告栏 (Bottom Banner)",
-    float: "悬浮广告 (Floating Box)",
     preroll: "插播广告视频 (Pre-roll)",
     preroll_cta: "插播广告按钮 (CTA)",
   };

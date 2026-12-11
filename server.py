@@ -86,8 +86,15 @@ _admin_sessions = {}
 _admin_sessions_lock = threading.Lock()
 ADMIN_TOKEN_TTL = 60 * 60 * 8  # 8 hours
 
-# Known ad slots recognised by /api/ads/track. Unknown slots are rejected.
+# Slot names /api/ads/track will ACCEPT. Kept as the full historical set
+# so a browser still running an older cached ads.js (which posts
+# bottom/float) gets a normal 200 instead of a 400 spam in its console.
 AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta")
+# Slots that are actually LIVE on the site (ads.js currently renders only
+# these). Only active slots are counted and reported on the dashboard —
+# bottom/float were disabled, so their rows are dropped instead of
+# lingering in the table with stale numbers forever.
+AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta")
 AD_EVENTS = ("impression", "click")
 
 # Conservative limits to keep imports sane.
@@ -1076,6 +1083,29 @@ def _ensure_ad_entry(stats, slot):
             entry[k] = 0
     stats[slot] = entry
     return entry
+
+def _prune_retired_ad_slots():
+    """
+    Physically drop retired ad slots (bottom/float) from ads_stats.json.
+
+    Those positions were disabled in ads.js, so their counters can only
+    ever stay frozen at whatever they reached before being turned off.
+    Removing the keys keeps the file honest: what's on disk is exactly
+    the set of currently-live slots. Idempotent, best-effort, runs once
+    at startup — a failure here must never prevent the server booting.
+    """
+    try:
+        with _ads_lock:
+            stats = _load_ads_stats()
+            removed = [k for k in list(stats.keys()) if k not in AD_ACTIVE_SLOTS]
+            if not removed:
+                return
+            for k in removed:
+                stats.pop(k, None)
+            _flush_ads_stats()
+        print("[bh-video] pruned retired ad slots: %s" % ", ".join(removed))
+    except Exception as e:  # noqa: BLE001 - never block startup
+        print("[bh-video] ad slot prune skipped: %s" % e)
 
 # ---------------------------------------------------------------------------
 # Daily unique-visitor persistence (visits.json)
@@ -2359,6 +2389,16 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return
 
         field = "impressions" if event == "impression" else "clicks"
+        # Retired slots (bottom/float) are still accepted above so old
+        # cached pages don't 400, but their events are acknowledged and
+        # DISCARDED rather than written — otherwise the retired rows
+        # would keep accruing numbers we then have to hide in the UI.
+        if slot not in AD_ACTIVE_SLOTS:
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "slot": slot, "ignored": True, "stats": {}},
+            )
+            return
         with _ads_lock:
             stats = _load_ads_stats()
             entry = _ensure_ad_entry(stats, slot)
@@ -2634,10 +2674,13 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             if isinstance(s, dict) and s.get("id"):
                 title_by_id[s["id"]] = s.get("title") or s["id"]
 
-        # Normalise ad stats so every known slot is reported, even if the
-        # file has never seen that slot before.
+        # Report only LIVE slots. bottom/float were retired (their
+        # creatives are disabled in ads.js), so their historical rows are
+        # intentionally dropped here — the dashboard should not show
+        # permanently frozen counters for ad positions that no longer
+        # exist on the page.
         ads_payload = {}
-        for slot in AD_SLOTS:
+        for slot in AD_ACTIVE_SLOTS:
             entry = ads_stats.get(slot) or {}
             imp = int(entry.get("impressions") or 0)
             clk = int(entry.get("clicks") or 0)
@@ -2748,6 +2791,10 @@ def main():
     # Collapse any legacy per-series IP-list likes into plain counters
     # before the server starts answering requests.
     _migrate_likes()
+
+    # Drop counters for ad positions that no longer exist on the page
+    # (bottom/float were retired) so the dashboard can't show frozen rows.
+    _prune_retired_ad_slots()
 
     server = ThreadingHTTPServer((bind, port), BHVideoHandler)
     print("BH-video server running at http://%s:%d/" % (bind, port))
