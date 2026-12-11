@@ -78,7 +78,12 @@ EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 # frontend that expects a newer build than the backend reports shows a
 # warning instead of silently rendering numbers under the wrong
 # assumptions (that is how "day 10 vs hour 39" got past QA twice).
-API_BUILD = "2026-12-11-uv-first-visit"
+API_BUILD = "2026-12-11-top20"
+
+# The admin "视频播放次数排行" table is a leaderboard, not a full dump.
+# Only this many top-played episodes are sent to the browser; the KPI
+# totals are still summed over every episode server-side.
+TOP_EPISODES = 20
 
 # File-extension buckets used when scanning a COS prefix for a drama series.
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".ts", ".m3u8", ".flv")
@@ -3005,6 +3010,21 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         likes_items.sort(key=lambda x: (-x["count"], x["title"]))
         total_likes = sum(item["count"] for item in likes_items)
 
+        # Top-N plays ranking. The dashboard only ever renders a leaderboard,
+        # so shipping every episode's counters (which grows with the whole
+        # library) is pure payload. Sort here — by exactly the metric the
+        # table is labelled with — and keep the head. Totals above are
+        # summed from the FULL map, so cutting the list never changes them.
+        top_episodes = {}
+        for key, entry in sorted(
+            play_stats.items(),
+            key=lambda kv: (
+                int((kv[1] or {}).get("plays") or 0) if isinstance(kv[1], dict) else 0
+            ),
+            reverse=True,
+        )[:TOP_EPISODES]:
+            top_episodes[key] = entry
+
         self._send_json(
             HTTPStatus.OK,
             {
@@ -3012,7 +3032,9 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                 "api_build": API_BUILD,
                 "generated_at": today.strftime("%Y-%m-%d %H:%M:%S"),
                 "videos": {
-                    "episodes": play_stats,
+                    "episodes": top_episodes,
+                    "top_n": TOP_EPISODES,
+                    "episodes_total": len(play_stats),
                     "totals": {
                         "opens": total_opens,
                         "plays": total_plays,

@@ -53,6 +53,7 @@
   const trendDetailHint = document.getElementById("trendDetailHint");
   const adsTbody = document.getElementById("adsTbody");
   const videosTbody = document.getElementById("videosTbody");
+  const videosHint = document.getElementById("videosHint");
   const likesTbody = document.getElementById("likesTbody");
 
   // ---- Library / upload tab elements ----
@@ -1144,7 +1145,7 @@
   // The backend must be at least as new as this page. If it isn't, the
   // UV totals silently fall back to bucket sums and the day/hour views
   // look like they disagree — so say it out loud instead.
-  const EXPECTED_API_BUILD = "2026-12-11-uv-first-visit";
+  const EXPECTED_API_BUILD = "2026-12-11-top20";
 
   function checkBuild(data) {
     if (!buildWarn) return;
@@ -1180,7 +1181,7 @@
     renderKpis(data);
     renderTrend();
     renderAdsTable(data.ads && data.ads.slots);
-    renderVideosTable(data.videos && data.videos.episodes);
+    renderVideosTable(data.videos && data.videos.episodes, data.videos || {});
     renderLikesTable(data.likes && data.likes.ranking);
   }
 
@@ -1527,7 +1528,22 @@
       '<tr class="empty-row"><td colspan="4">暂无广告数据</td></tr>';
   }
 
-  function renderVideosTable(episodeMap) {
+  // Leaderboard length. The backend already trims to the top N by plays;
+  // slicing again keeps the table at 20 rows even when an older backend
+  // still returns the full map.
+  const TOP_EPISODES = 20;
+
+  function renderVideosTable(episodeMap, meta) {
+    if (videosHint) {
+      const total = meta && typeof meta.episodes_total === "number"
+        ? meta.episodes_total
+        : null;
+      videosHint.textContent =
+        "按真实播放次数 (plays) 从高到低 · 仅显示前 " + TOP_EPISODES + " 条" +
+        (total && total > TOP_EPISODES
+          ? "（共 " + formatNumber(total) + " 条有记录）"
+          : "");
+    }
     if (!episodeMap || typeof episodeMap !== "object") {
       videosTbody.innerHTML =
         '<tr class="empty-row"><td colspan="7">暂无视频播放数据</td></tr>';
@@ -1575,7 +1591,8 @@
       })
       .sort(function (a, b) {
         return b.plays - a.plays;
-      });
+      })
+      .slice(0, TOP_EPISODES);
 
     if (!rows.length) {
       videosTbody.innerHTML =
