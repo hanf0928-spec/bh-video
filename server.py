@@ -50,7 +50,6 @@ import datetime
 import functools
 import gzip
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -70,47 +69,6 @@ LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
-
-# IP ranges we trust to set an honest `EO-Client-IP` / `X-Forwarded-For`
-# header: Tencent Cloud edge nodes plus loopback/private ranges for
-# local testing and the nginx-in-front deployment (where nginx itself
-# becomes the direct TCP peer). ANY OTHER direct peer is untrusted: we
-# ignore whatever IP-ish header it sends (trivially forgeable by the
-# requester) and use the raw TCP connection's address instead — see
-# _client_ip() below.
-#
-# TODO(verify): the 101.226/119.147/120.198/180.153/183.60/36.248/58.250
-# ranges below are Tencent Cloud's LEGACY CDN edge list (from
-# deploy/nginx-bh-video.conf). If traffic now arrives via EdgeOne (EO),
-# confirm its current egress IP ranges in the EdgeOne console (域名管理
-# → 该站点 → 概览, or the open API that lists edge node CIDRs) and add/
-# replace entries here accordingly — otherwise legitimate EdgeOne nodes
-# may be misclassified as "untrusted direct peer" and only the edge
-# node's own IP will be used instead of the real end-user IP.
-TRUSTED_PROXY_NETS = tuple(
-    ipaddress.ip_network(cidr)
-    for cidr in (
-        "101.226.0.0/16",
-        "119.147.0.0/16",
-        "120.198.0.0/16",
-        "180.153.0.0/16",
-        "183.60.0.0/16",
-        "36.248.0.0/16",
-        "58.250.0.0/16",
-        "127.0.0.0/8",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-    )
-)
-
-
-def _is_trusted_proxy(ip_str):
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(ip in net for net in TRUSTED_PROXY_NETS)
 
 # File-extension buckets used when scanning a COS prefix for a drama series.
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".ts", ".m3u8", ".flv")
@@ -1549,51 +1507,20 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
 
     def _client_ip(self):
         """
-        Real client IP. Whether or not a reverse proxy is actually in
-        front of us right now, this process must never blindly trust a
-        client-supplied header — any header is just bytes the requester
-        chose to send. The only part of a request nobody but a trusted
-        hop can forge is the TCP connection it physically arrived on
-        (`self.client_address`). So:
+        Real client IP, taken ONLY from the `EO-Client-IP` header that
+        Tencent Cloud EdgeOne sets to the real end-user IP and
+        overwrites on every request before it reaches the origin (a
+        forged client-sent value never survives the edge).
 
-          1. If the *direct* peer is NOT one of our known trusted hops
-             (Tencent EdgeOne / CDN edge ranges, or a local reverse
-             proxy on loopback/private IP) — ignore every IP-ish header
-             entirely and return the raw peer address. This is what
-             stops someone from hitting the origin/port directly
-             (bypassing EdgeOne/CDN) and self-declaring a fake IP to
-             inflate UV or dodge the likes-dedup.
-          2. If the direct peer IS trusted, prefer `EO-Client-IP` — the
-             dedicated header Tencent Cloud EdgeOne sets to the real
-             end-user IP and OVERWRITES on every request before it
-             reaches the origin (so a forged client-sent value never
-             survives the edge). This is more precise than
-             X-Forwarded-For because EdgeOne guarantees exactly one
-             authoritative value, no multi-hop parsing needed.
-          3. Otherwise fall back to walking `X-Forwarded-For` (shape:
-             `client, proxy1, proxy2, ...`) from the RIGHT, skipping
-             entries that are themselves trusted proxies — same
-             resolution nginx's `real_ip_recursive` does. Kept for
-             setups fronted by plain CDN/nginx instead of EdgeOne.
-          4. If nothing usable is found, fall back to the direct peer.
-
-        Works whichever architecture is live: EdgeOne → Python directly,
-        EdgeOne/CDN → nginx → Python, or plain local testing.
+        No other header (`X-Forwarded-For`, etc.) and no TCP-peer
+        fallback is used on purpose: without EdgeOne in front, there is
+        no trustworthy way to tell a real visitor IP from one the
+        requester simply made up. Per product decision, a request with
+        no `EO-Client-IP` is simply excluded from IP-based stats
+        (UV dedup, etc.) rather than guessed at — callers must treat
+        `""` as "do not count this request", not as a valid IP.
         """
-        peer = self.client_address[0] if self.client_address else ""
-        if not _is_trusted_proxy(peer):
-            return peer
-
-        eo_ip = (self.headers.get("EO-Client-IP") or "").strip()
-        if eo_ip:
-            return eo_ip
-
-        fwd = self.headers.get("X-Forwarded-For") or ""
-        hops = [h.strip() for h in fwd.split(",") if h.strip()]
-        for hop in reversed(hops):
-            if not _is_trusted_proxy(hop):
-                return hop
-        return peer
+        return (self.headers.get("EO-Client-IP") or "").strip()
 
     def _bearer_token(self):
         auth = self.headers.get("Authorization") or ""
