@@ -44,6 +44,11 @@
   const kpiLikesTotal = document.getElementById("kpiLikesTotal");
 
   const uvChart = document.getElementById("uvChart");
+  const trendAxis = document.getElementById("trendAxis");
+  const trendSummary = document.getElementById("trendSummary");
+  const trendHint = document.getElementById("trendHint");
+  const trendDetailTbody = document.getElementById("trendDetailTbody");
+  const trendDetailHint = document.getElementById("trendDetailHint");
   const adsTbody = document.getElementById("adsTbody");
   const videosTbody = document.getElementById("videosTbody");
   const likesTbody = document.getElementById("likesTbody");
@@ -900,6 +905,43 @@
     cosCfgReloadBtn.addEventListener("click", loadCosConfig);
   }
 
+  /* ---------- Trend chart controls ---------- */
+  document.querySelectorAll(".trend-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const metric = btn.getAttribute("data-metric");
+      const gran = btn.getAttribute("data-granularity");
+      if (metric) {
+        trendMetric = metric;
+        document
+          .querySelectorAll('.trend-btn[data-metric]')
+          .forEach(function (b) {
+            b.classList.toggle(
+              "active",
+              b.getAttribute("data-metric") === metric
+            );
+          });
+      }
+      if (gran) {
+        trendGranularity = gran === "month" ? "month" : "day";
+        document
+          .querySelectorAll('.trend-btn[data-granularity]')
+          .forEach(function (b) {
+            b.classList.toggle(
+              "active",
+              b.getAttribute("data-granularity") === trendGranularity
+            );
+          });
+        if (trendHint) {
+          trendHint.textContent =
+            trendGranularity === "day"
+              ? "按天统计 · 同一 IP 一天内多次访问只记一次"
+              : "按月统计 · UV 为当月每日去重人数之和";
+        }
+      }
+      renderTrend();
+    });
+  });
+
   /* ---------- Library list ---------- */
   function loadLibrary() {
     if (tabLibrary.hidden) return;
@@ -1084,8 +1126,14 @@
   function renderAll(data) {
     generatedAt.textContent = "数据生成于 " + (data.generated_at || "-");
 
+    const visits = data.visits || {};
+    trendData = {
+      daily: Array.isArray(visits.daily) ? visits.daily : [],
+      monthly: Array.isArray(visits.monthly) ? visits.monthly : [],
+    };
+
     renderKpis(data);
-    renderUvChart(data.visits && data.visits.last_30_days);
+    renderTrend();
     renderAdsTable(data.ads && data.ads.slots);
     renderVideosTable(data.videos && data.videos.episodes);
     renderLikesTable(data.likes && data.likes.ranking);
@@ -1169,6 +1217,169 @@
       })
       .join("");
   }
+
+  /* ---------- Trend chart (metric × granularity) ---------- */
+
+  const TREND_METRICS = {
+    uv: { label: "活跃用户 UV", unit: "人" },
+    plays: { label: "视频播放", unit: "次" },
+    ad_clicks: { label: "广告点击", unit: "次" },
+    likes: { label: "爱心数", unit: "个" },
+  };
+
+  let trendMetric = "uv";
+  let trendGranularity = "day";
+  let trendData = { daily: [], monthly: [] };
+
+  function trendRows() {
+    const src = trendGranularity === "day" ? trendData.daily : trendData.monthly;
+    return Array.isArray(src) ? src : [];
+  }
+
+  function renderTrend() {
+    if (!uvChart) return;
+    const rows = trendRows();
+    const meta = TREND_METRICS[trendMetric] || TREND_METRICS.uv;
+
+    if (!rows.length) {
+      uvChart.innerHTML = '<div class="admin-muted">暂无趋势数据</div>';
+      if (trendAxis) trendAxis.innerHTML = "";
+      if (trendSummary) trendSummary.textContent = "";
+      renderTrendDetail();
+      return;
+    }
+
+    const key = function (r) {
+      return Number(r[trendMetric]) || 0;
+    };
+    const values = rows.map(key);
+    const max = Math.max.apply(null, values);
+    const total = values.reduce(function (a, b) {
+      return a + b;
+    }, 0);
+
+    uvChart.innerHTML = rows
+      .map(function (r) {
+        const v = key(r);
+        const pct = max > 0 ? Math.round((v / max) * 100) : 0;
+        const h = v > 0 ? Math.max(pct, 4) : 0;
+        const label = r.date || r.month || "";
+        return (
+          '<div class="uv-bar" data-v="' +
+          esc(v) +
+          '" style="height:' +
+          h +
+          '%">' +
+          '<span class="uv-tip">' +
+          esc(label) +
+          "：" +
+          esc(formatNumber(v)) +
+          " " +
+          esc(meta.unit) +
+          "</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+
+    // Bar count varies (30 days vs 12 months) → column template follows.
+    uvChart.style.gridTemplateColumns =
+      "repeat(" + rows.length + ", minmax(0, 1fr))";
+
+    // x-axis ticks: first / middle / last, so long series stay readable.
+    if (trendAxis) {
+      const first = rows[0].date || rows[0].month || "";
+      const last = rows[rows.length - 1].date || rows[rows.length - 1].month || "";
+      const mid =
+        rows.length > 2
+          ? rows[Math.floor(rows.length / 2)].date ||
+            rows[Math.floor(rows.length / 2)].month ||
+            ""
+          : "";
+      trendAxis.innerHTML = mid
+        ? "<span>" + esc(first) + "</span><span>" + esc(mid) + "</span><span>" + esc(last) + "</span>"
+        : "<span>" + esc(first) + "</span><span></span><span>" + esc(last) + "</span>";
+    }
+
+    if (trendSummary) {
+      const avg = rows.length ? Math.round(total / rows.length) : 0;
+      trendSummary.innerHTML =
+        '<span class="trend-sum-item">当前指标：<b>' +
+        esc(meta.label) +
+        "</b></span>" +
+        '<span class="trend-sum-item">合计：<b>' +
+        esc(formatNumber(total)) +
+        " " +
+        esc(meta.unit) +
+        "</b></span>" +
+        '<span class="trend-sum-item">' +
+        (trendGranularity === "day" ? "日均" : "月均") +
+        "：<b>" +
+        esc(formatNumber(avg)) +
+        " " +
+        esc(meta.unit) +
+        "</b></span>" +
+        '<span class="trend-sum-item">峰值：<b>' +
+        esc(formatNumber(max)) +
+        " " +
+        esc(meta.unit) +
+        "</b></span>";
+    }
+
+    renderTrendDetail();
+  }
+
+  function renderTrendDetail() {
+    if (!trendDetailTbody) return;
+    const rows = trendRows();
+    if (!rows.length) {
+      trendDetailTbody.innerHTML =
+        '<tr class="empty-row"><td colspan="4">暂无数据</td></tr>';
+      return;
+    }
+    if (trendDetailHint) {
+      trendDetailHint.textContent =
+        trendGranularity === "day"
+          ? "近 " + rows.length + " 天"
+          : "近 " + rows.length + " 个月";
+    }
+
+    const items = [
+      { key: "uv", label: "活跃用户 UV", unit: "人" },
+      { key: "plays", label: "视频播放", unit: "次" },
+      { key: "opens", label: "视频打开", unit: "次" },
+      { key: "ends", label: "看完次数", unit: "次" },
+      { key: "ad_impressions", label: "广告曝光", unit: "次" },
+      { key: "ad_clicks", label: "广告点击", unit: "次" },
+      { key: "likes", label: "爱心数", unit: "个" },
+    ];
+
+    trendDetailTbody.innerHTML = items
+      .map(function (it) {
+        const vals = rows.map(function (r) {
+          return Number(r[it.key]) || 0;
+        });
+        const total = vals.reduce(function (a, b) {
+          return a + b;
+        }, 0);
+        const avg = Math.round(total / vals.length);
+        const peak = Math.max.apply(null, vals);
+        return (
+          "<tr><td>" +
+          esc(it.label) +
+          '</td><td class="num">' +
+          esc(formatNumber(total)) +
+          '</td><td class="num">' +
+          esc(formatNumber(avg)) +
+          '</td><td class="num">' +
+          esc(formatNumber(peak)) +
+          "</td></tr>"
+        );
+      })
+      .join("");
+  }
+
+  /* ---------- Ads table ---------- */
 
   function renderAdsTable(slots) {
     if (!slots || typeof slots !== "object") {

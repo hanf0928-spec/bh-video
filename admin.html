@@ -6,7 +6,7 @@
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css?v=20261037" />
-  <link rel="stylesheet" href="admin.css?v=20261038" />
+  <link rel="stylesheet" href="admin.css?v=20261211" />
 </head>
 <body class="admin-page">
   <!-- ========== Login screen ========== -->
@@ -73,13 +73,48 @@
         </div>
       </div>
 
-      <!-- Daily UV chart -->
+      <!-- Trend chart: UV / plays / ad clicks / likes, by day or by month -->
       <section class="admin-card">
         <div class="admin-card-head">
-          <h2>📈 日活用户趋势（近 30 天 · 按 IP 去重）</h2>
-          <span class="admin-muted">同一 IP 在一天内多次访问只记一次</span>
+          <h2>📈 数据趋势</h2>
+          <span class="admin-muted" id="trendHint">按天统计 · 同一 IP 一天内多次访问只记一次</span>
         </div>
+
+        <div class="trend-controls">
+          <div class="trend-group" role="group" aria-label="指标">
+            <button class="trend-btn active" data-metric="uv" type="button">活跃用户 UV</button>
+            <button class="trend-btn" data-metric="plays" type="button">视频播放</button>
+            <button class="trend-btn" data-metric="ad_clicks" type="button">广告点击</button>
+            <button class="trend-btn" data-metric="likes" type="button">爱心数</button>
+          </div>
+          <div class="trend-group" role="group" aria-label="时间粒度">
+            <button class="trend-btn active" data-granularity="day" type="button">按天</button>
+            <button class="trend-btn" data-granularity="month" type="button">按月</button>
+          </div>
+        </div>
+
+        <div class="trend-summary" id="trendSummary"></div>
         <div class="uv-chart" id="uvChart"></div>
+        <div class="trend-axis" id="trendAxis"></div>
+      </section>
+
+      <!-- Secondary metrics for the selected period -->
+      <section class="admin-card">
+        <div class="admin-card-head">
+          <h2>📊 指标明细</h2>
+          <span class="admin-muted" id="trendDetailHint">近 30 天</span>
+        </div>
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>指标</th>
+              <th class="num">合计</th>
+              <th class="num">日均</th>
+              <th class="num">峰值</th>
+            </tr>
+          </thead>
+          <tbody id="trendDetailTbody"></tbody>
+        </table>
       </section>
 
       <!-- Ads table -->
@@ -413,6 +448,6 @@
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261041"></script>
+  <script src="admin.js?v=20261211"></script>
 </body>
 </html>

@@ -67,6 +67,7 @@ ADS_STATS_FILE = os.path.join(ROOT_DIR, "ads_stats.json")
 VISITS_FILE = os.path.join(ROOT_DIR, "visits.json")
 LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
+DAILY_FILE = os.path.join(ROOT_DIR, "daily.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 
@@ -1123,6 +1124,172 @@ def _record_visit(ip):
     return True
 
 # ---------------------------------------------------------------------------
+# Daily metrics persistence (daily.json)
+# ---------------------------------------------------------------------------
+# The lifetime counters in views.json / ads_stats.json / likes.json are
+# cumulative — they can't answer "how many plays on 12-03?". This file
+# keeps a per-day snapshot of every metric the dashboard charts, so the
+# admin can plot daily AND monthly trends without rescanning anything.
+#
+# Shape:
+#   {
+#     "2026-12-03": {
+#         "opens": 12, "plays": 9, "ends": 1,
+#         "ad_impressions": 40, "ad_clicks": 2,
+#         "likes": 1,
+#     },
+#     ...
+#   }
+# UV per day already lives in visits.json (as an IP hash list), so it is
+# NOT duplicated here.
+#
+# Same caching strategy as ads_stats: increments update the in-memory
+# cache synchronously and the disk write happens on a daemon thread, so a
+# slow cloud volume can never stall a telemetry request.
+_DAILY_METRICS = ("opens", "plays", "ends", "ad_impressions", "ad_clicks", "likes")
+
+_daily_cache = None
+_daily_lock = threading.Lock()
+
+def _load_daily():
+    """Return the shared daily-metrics cache, loading from disk once."""
+    global _daily_cache
+    if _daily_cache is not None:
+        return _daily_cache
+    data = {}
+    if os.path.isfile(DAILY_FILE):
+        try:
+            with open(DAILY_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    _daily_cache = data
+    return data
+
+def _flush_daily():
+    """Synchronous disk write of the current daily-metrics cache."""
+    stats = _daily_cache
+    if stats is None:
+        return
+    tmp_path = DAILY_FILE + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, DAILY_FILE)
+    except OSError:
+        pass  # best-effort: next increment retries the write
+
+def _bump_daily(metric, amount=1, day=None):
+    """
+    Increment `metric` for `day` (default: today, UTC+8) by `amount`.
+
+    Writes are serialised under _daily_lock and flushed on a background
+    thread so callers stay non-blocking; the in-memory value is updated
+    immediately so the very next dashboard read sees it.
+    """
+    if metric not in _DAILY_METRICS:
+        return
+    day = day or _today_str()
+    with _daily_lock:
+        data = _load_daily()
+        entry = data.get(day)
+        if not isinstance(entry, dict):
+            entry = {}
+        for k in _DAILY_METRICS:
+            if not isinstance(entry.get(k), int):
+                entry[k] = 0
+        entry[metric] = int(entry.get(metric, 0)) + int(amount)
+        data[day] = entry
+    try:
+        t = threading.Thread(target=_flush_daily, daemon=True)
+        t.start()
+    except Exception:
+        _flush_daily()
+
+def _daily_series(days=30, months=12):
+    """
+    Build chart-ready daily and monthly rollups from daily.json plus
+    visits.json (which is the only source of per-day UV).
+
+    Returns (daily, monthly):
+      daily   — last `days` days ascending, each:
+                { date, uv, plays, opens, ends,
+                  ad_impressions, ad_clicks, ad_ctr, likes }
+      monthly — last `months` months ascending, each:
+                { month, uv, plays, opens, ends,
+                  ad_impressions, ad_clicks, ad_ctr, likes }
+                Where UV is the SUM of daily UV in that month (i.e.
+                "visitor-days", matching how the daily chart counts)
+                and every other metric is a plain sum.
+    """
+    visits = _load_visits()
+    data = _load_daily()
+    now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+
+    def _metrics_for(day_key):
+        entry = data.get(day_key)
+        if not isinstance(entry, dict):
+            entry = {}
+        imp = int(entry.get("ad_impressions") or 0)
+        clk = int(entry.get("ad_clicks") or 0)
+        return {
+            "uv": len(visits.get(day_key) or []),
+            "opens": int(entry.get("opens") or 0),
+            "plays": int(entry.get("plays") or 0),
+            "ends": int(entry.get("ends") or 0),
+            "ad_impressions": imp,
+            "ad_clicks": clk,
+            "ad_ctr": round(clk / imp * 100, 2) if imp > 0 else 0.0,
+            "likes": int(entry.get("likes") or 0),
+        }
+
+    daily = []
+    for i in range(days - 1, -1, -1):
+        d = (now - datetime.timedelta(days=i)).strftime("%Y-%m-%d")
+        row = {"date": d}
+        row.update(_metrics_for(d))
+        daily.append(row)
+
+    monthly = []
+    for i in range(months - 1, -1, -1):
+        # Walk back i calendar months from the current month.
+        y, m = now.year, now.month
+        for _ in range(i):
+            m -= 1
+            if m == 0:
+                m = 12
+                y -= 1
+        key = "%04d-%02d" % (y, m)
+        agg = {
+            "month": key,
+            "uv": 0, "opens": 0, "plays": 0, "ends": 0,
+            "ad_impressions": 0, "ad_clicks": 0, "likes": 0,
+        }
+        for day_key, day_uv in visits.items():
+            if not isinstance(day_key, str) or not day_key.startswith(key):
+                continue
+            agg["uv"] += len(day_uv or [])
+        for day_key, entry in data.items():
+            if not isinstance(day_key, str) or not day_key.startswith(key):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            for k in ("opens", "plays", "ends", "ad_impressions", "ad_clicks", "likes"):
+                agg[k] += int(entry.get(k) or 0)
+        agg["ad_ctr"] = (
+            round(agg["ad_clicks"] / agg["ad_impressions"] * 100, 2)
+            if agg["ad_impressions"] > 0
+            else 0.0
+        )
+        monthly.append(agg)
+
+    return daily, monthly
+
+# ---------------------------------------------------------------------------
 # Likes persistence (likes.json)
 # ---------------------------------------------------------------------------
 # Shape: { "<seriesId>": <int count>, ... }
@@ -1206,7 +1373,10 @@ def _toggle_like(series_id, ip=None):
         cur = cur if isinstance(cur, int) else 0
         likes[series_id] = cur + 1
         _save_likes(likes)
-        return {"liked": True, "count": cur + 1}
+    # Per-day tally for the dashboard trend charts (likes.json only keeps
+    # the lifetime total, which can't be broken down by day).
+    _bump_daily("likes")
+    return {"liked": True, "count": cur + 1}
 
 def _get_likes_summary(ip=None):
     """
@@ -1879,6 +2049,11 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             _save_stats(stats)
             updated = dict(entry)
 
+        # Mirror the increment into the per-day ledger so the dashboard
+        # can chart opens/plays/ends by day and by month (views.json only
+        # holds lifetime totals).
+        _bump_daily(field)
+
         self._send_json(
             HTTPStatus.OK,
             {"ok": True, "id": video_id, "stats": updated},
@@ -1996,6 +2171,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             entry[field] = int(entry.get(field, 0)) + 1
             _save_ads_stats(stats)
             updated = dict(entry)
+        # Per-day mirror for the trend charts.
+        _bump_daily("ad_impressions" if event == "impression" else "ad_clicks")
         self._send_json(
             HTTPStatus.OK,
             {"ok": True, "slot": slot, "stats": updated},
@@ -2287,6 +2464,11 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             series.append({"date": d, "uv": n})
             total_uv += n
 
+        # Daily + monthly trend rollups for every charted metric (UV,
+        # plays/opens/ends, ad impressions/clicks, likes). UV comes from
+        # visits.json; everything else from daily.json.
+        daily_trend, monthly_trend = _daily_series(days=30, months=12)
+
         today_key = today.strftime("%Y-%m-%d")
         today_uv = len(visits.get(today_key) or [])
 
@@ -2340,6 +2522,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                     "today": today_uv,
                     "last_30_days": series,
                     "total_30d": total_uv,
+                    "daily": daily_trend,
+                    "monthly": monthly_trend,
                 },
                 "likes": {
                     "ranking": likes_items,
@@ -2374,6 +2558,7 @@ def main():
     print("Library file:  %s" % LIBRARY_FILE)
     print("Ads stats:     %s" % ADS_STATS_FILE)
     print("Visits file:   %s" % VISITS_FILE)
+    print("Daily file:    %s" % DAILY_FILE)
     cos_status = "存在" if os.path.isfile(COS_CONFIG_FILE) else "未配置（可拷贝 cos_config.example.json）"
     print("COS config:    %s  [%s]" % (COS_CONFIG_FILE, cos_status))
     print("Admin page:    http://%s:%d/admin.html  (password: %s)" % (bind, port, ADMIN_PASSWORD))
