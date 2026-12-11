@@ -52,10 +52,32 @@ if [ "$SOURCE_ROOT" != "$PROJECT_DIR" ]; then
         "$SOURCE_ROOT/" "$PROJECT_DIR/"
 fi
 
-chown -R www-data:www-data "$PROJECT_DIR"
+# Resolve the web-facing service account. Debian/Ubuntu ship www-data;
+# CentOS / OpenCloudOS / RHEL ship nginx. Hard-coding www-data aborts the
+# whole script on the latter with `chown: invalid user`.
+if [ -n "${SERVICE_USER:-}" ]; then
+    SVC_USER="$SERVICE_USER"
+else
+    SVC_USER=""
+    for _c in www-data nginx apache; do
+        if id -u "$_c" >/dev/null 2>&1; then SVC_USER="$_c"; break; fi
+    done
+fi
+if [ -z "$SVC_USER" ]; then
+    echo "ERROR: no web service account found (tried www-data, nginx, apache)." >&2
+    echo "       rerun with SERVICE_USER=<existing-user> bash deploy/deploy.sh" >&2
+    exit 1
+fi
+echo "==> Service account: $SVC_USER"
+
+chown -R "$SVC_USER" "$PROJECT_DIR"
 
 echo "==> Installing systemd unit…"
 install -m 0644 "$PROJECT_DIR/deploy/bh-video.service" /etc/systemd/system/bh-video.service
+# The unit hard-codes www-data; rewrite it for whatever this host actually
+# has, otherwise systemd fails with "Failed to determine user credentials".
+sed -i "s/^User=.*/User=${SVC_USER}/; s/^Group=.*/Group=${SVC_USER}/" \
+    /etc/systemd/system/bh-video.service
 # Rewrite the hardcoded port in case the operator passed a custom one.
 sed -i "s|server.py 8765|server.py ${PORT}|g" /etc/systemd/system/bh-video.service
 

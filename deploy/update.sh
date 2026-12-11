@@ -28,6 +28,32 @@ RUNTIME_FILES=(
     cos_config.json
 )
 
+# The service account is NOT portable: Debian/Ubuntu use www-data, while
+# CentOS / OpenCloudOS / RHEL use nginx or apache. Hard-coding www-data
+# made `chown` fail with "invalid user", and because of `set -e` that
+# aborted the script BEFORE the restart — leaving the old process running
+# while the new code sat on disk. Resolve it instead of assuming.
+resolve_service_user() {
+    if [ -n "${SERVICE_USER:-}" ]; then
+        printf '%s' "$SERVICE_USER"; return 0
+    fi
+    # What the installed unit already runs as is the most reliable source.
+    if [ -f /etc/systemd/system/bh-video.service ]; then
+        _u="$(sed -n 's/^ *User *= *//p' /etc/systemd/system/bh-video.service | head -n1)"
+        if [ -n "$_u" ] && id -u "$_u" >/dev/null 2>&1; then
+            printf '%s' "$_u"; return 0
+        fi
+    fi
+    for _c in www-data nginx apache lighttpd; do
+        if id -u "$_c" >/dev/null 2>&1; then
+            printf '%s' "$_c"; return 0
+        fi
+    done
+    # Last resort: whoever owns the project dir.
+    stat -c %U "$PROJECT_DIR" 2>/dev/null || stat -f %Su "$PROJECT_DIR" 2>/dev/null
+}
+
+SVC_USER="$(resolve_service_user || true)"
 cd "$PROJECT_DIR"
 
 echo "==> Backing up runtime data to $BACKUP_DIR"
@@ -53,9 +79,34 @@ for f in "${RUNTIME_FILES[@]}"; do
         cp -p "$BACKUP_DIR/$f" "$f"
     fi
 done
-chown -R www-data:www-data "$PROJECT_DIR"
+if [ -n "$SVC_USER" ] && id -u "$SVC_USER" >/dev/null 2>&1; then
+    echo "==> Setting ownership to $SVC_USER"
+    # Non-fatal on purpose: a permission quirk must never stop the deploy
+    # before `systemctl restart`, which is the step that actually makes
+    # the new code live.
+    chown -R "$SVC_USER" "$PROJECT_DIR" || \
+        echo "   (warning) chown failed; continuing — check ownership manually" >&2
+else
+    echo "==> Skipping chown: could not resolve the service account"
+    echo "    override with SERVICE_USER=<user> bash deploy/update.sh" >&2
+fi
 
 echo "==> Restarting service"
+# If the unit names an account this host doesn't have, systemd fails with
+# "Failed to determine user credentials" and the deploy looks like a code
+# problem. Catch it before restarting.
+UNIT_USER="$(sed -n 's/^ *User *= *//p' /etc/systemd/system/bh-video.service 2>/dev/null | head -n1)"
+if [ -n "$UNIT_USER" ] && ! id -u "$UNIT_USER" >/dev/null 2>&1; then
+    echo "   (warning) $UNIT_USER does not exist; rewriting the unit to $SVC_USER" >&2
+    if [ -n "$SVC_USER" ]; then
+        sed -i "s/^User=.*/User=${SVC_USER}/; s/^Group=.*/Group=${SVC_USER}/" \
+            /etc/systemd/system/bh-video.service
+        systemctl daemon-reload
+    else
+        echo "   cannot fix automatically — edit /etc/systemd/system/bh-video.service" >&2
+        exit 1
+    fi
+fi
 systemctl restart bh-video.service
 sleep 1
 systemctl is-active bh-video.service --quiet && echo "   service: active" || {
