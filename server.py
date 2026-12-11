@@ -78,7 +78,7 @@ EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 # frontend that expects a newer build than the backend reports shows a
 # warning instead of silently rendering numbers under the wrong
 # assumptions (that is how "day 10 vs hour 39" got past QA twice).
-API_BUILD = "2026-12-11-top20"
+API_BUILD = "2026-12-11-reconcile"
 
 # The admin "视频播放次数排行" table is a leaderboard, not a full dump.
 # Only this many top-played episodes are sent to the browser; the KPI
@@ -1512,6 +1512,80 @@ def _bump_hourly(metric, amount=1):
         t.start()
     except Exception:
         _flush_hourly()
+
+def _reconcile_day_hour_totals(metrics=None):
+    """
+    Make every day's hour buckets sum to that day's total.
+
+    daily.json and hourly.json are written from a single call site, so
+    they agree for anything recorded by the current code. They can still
+    diverge for HISTORICAL reasons: an older build wrote daily.json
+    without mirroring into an hour bucket, a deploy restored one file
+    from an older backup, a flush died between the two writes. The
+    symptom is a day bar that is larger than the sum of that day's hour
+    bars — e.g. "按天 合计 14 / 按小时 合计 12" where all 14 plays are on
+    the current day and the 24h window should therefore contain all 14.
+
+    Reconciliation is monotone: the per-metric max(day total, hour sum)
+    is taken as truth and the deficit is added to the day's EARLIEST
+    hour bucket. Nothing is ever decremented, so a deployed counter can't
+    lose hits, and a second run is a no-op.
+
+    Days with no hour bucket at all are skipped — hour buckets only reach
+    back HOURLY_RETENTION_DAYS, and there is no hour to attribute them
+    to. Returns { "YYYY-MM-DD": {metric: delta} } for what was touched.
+    """
+    metrics = metrics or _DAILY_METRICS
+    day_data = _load_daily()
+    hour_data = _load_hourly()
+    if not day_data or not hour_data:
+        return {}
+
+    # Group hour keys per day, ascending, so "earliest" is deterministic.
+    keys_by_day = {}
+    for key in hour_data:
+        if isinstance(key, str) and "T" in key:
+            keys_by_day.setdefault(key.split("T", 1)[0], []).append(key)
+    for keys in keys_by_day.values():
+        keys.sort()
+
+    fixed = {}
+    with _daily_lock, _hourly_lock:
+        for day, keys in sorted(keys_by_day.items()):
+            day_entry = day_data.get(day)
+            if not isinstance(day_entry, dict):
+                continue
+            deltas = {}
+            for metric in metrics:
+                day_total = int(day_entry.get(metric) or 0)
+                hour_sum = 0
+                for key in keys:
+                    bucket = hour_data.get(key)
+                    if isinstance(bucket, dict):
+                        hour_sum += int(bucket.get(metric) or 0)
+                if hour_sum < day_total:
+                    # Day ledger is ahead: push the deficit into the
+                    # earliest hour so the chart still adds up.
+                    target = hour_data.get(keys[0])
+                    if not isinstance(target, dict):
+                        target = {}
+                        hour_data[keys[0]] = target
+                    target[metric] = int(target.get(metric) or 0) + (
+                        day_total - hour_sum
+                    )
+                    deltas[metric] = day_total - hour_sum
+                elif hour_sum > day_total:
+                    # Hour ledger is ahead (restored hour file, or a
+                    # partial daily write). Raise the day instead.
+                    day_entry[metric] = hour_sum
+                    deltas[metric] = hour_sum - day_total
+            if deltas:
+                fixed[day] = deltas
+
+        if fixed:
+            _flush_daily()
+            _flush_hourly()
+    return fixed
 
 def _merged_day_hashes(visits=None, hourly=None):
     """
@@ -3115,6 +3189,19 @@ def main():
                   " (%d entries moved)" % moved)
     except Exception as e:  # noqa: BLE001 - never block startup
         print("[bh-video] hour normalise skipped: %s" % e)
+
+    # Make each day's hour buckets add up to that day's total. Fixes
+    # historical drift (old build wrote only the day ledger, restored
+    # backup, interrupted flush) so the day and hour charts agree.
+    try:
+        fixed = _reconcile_day_hour_totals()
+        for day in sorted(fixed):
+            detail = ", ".join(
+                "%s +%d" % (k, v) for k, v in sorted(fixed[day].items())
+            )
+            print("[bh-video] reconciled day/hour totals %s: %s" % (day, detail))
+    except Exception as e:  # noqa: BLE001 - never block startup
+        print("[bh-video] day/hour reconcile skipped: %s" % e)
 
     server = ThreadingHTTPServer((bind, port), BHVideoHandler)
     print("BH-video server running at http://%s:%d/" % (bind, port))

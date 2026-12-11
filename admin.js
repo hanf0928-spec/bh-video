@@ -1145,7 +1145,7 @@
   // The backend must be at least as new as this page. If it isn't, the
   // UV totals silently fall back to bucket sums and the day/hour views
   // look like they disagree — so say it out loud instead.
-  const EXPECTED_API_BUILD = "2026-12-11-top20";
+  const EXPECTED_API_BUILD = "2026-12-11-reconcile";
 
   function checkBuild(data) {
     if (!buildWarn) return;
@@ -1406,11 +1406,22 @@
             "（含重复访客）</span>";
         }
       }
+      // The window is part of the label, not just the axis: "合计" over
+      // 30 days and "合计" over 24 hours are different questions, and
+      // showing both as a bare "合计" reads like a contradiction.
+      const windowLabel =
+        trendGranularity === "hour"
+          ? "近 24 小时合计"
+          : trendGranularity === "month"
+          ? "近 12 个月合计"
+          : "近 30 天合计";
       trendSummary.innerHTML =
         '<span class="trend-sum-item">当前指标：<b>' +
         esc(meta.label) +
         "</b></span>" +
-        '<span class="trend-sum-item">合计：<b>' +
+        '<span class="trend-sum-item">' +
+        esc(windowLabel) +
+        "：<b>" +
         esc(totalText) +
         "</b></span>" +
         '<span class="trend-sum-item">' +
