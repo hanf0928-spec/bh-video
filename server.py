@@ -68,6 +68,8 @@ VISITS_FILE = os.path.join(ROOT_DIR, "visits.json")
 LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
 DAILY_FILE = os.path.join(ROOT_DIR, "daily.json")
+HOURLY_FILE = os.path.join(ROOT_DIR, "hourly.json")
+VISITS_HOURLY_FILE = os.path.join(ROOT_DIR, "visits_hourly.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 
@@ -100,6 +102,8 @@ _data_lock = threading.Lock()
 _library_lock = threading.Lock()
 _ads_lock = threading.Lock()
 _visits_lock = threading.Lock()
+_visits_hourly_lock = threading.Lock()
+_hourly_lock = threading.Lock()
 _likes_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
@@ -1082,6 +1086,11 @@ def _today_str():
     now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
     return now.strftime("%Y-%m-%d")
 
+def _this_hour_str():
+    """UTC+8 hour bucket key, e.g. "2026-12-11T14"."""
+    now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    return now.strftime("%Y-%m-%dT%H")
+
 def _load_visits():
     """Shape: { "YYYY-MM-DD": ["<ip-hash>", "<ip-hash>", ...], ... }"""
     if not os.path.isfile(VISITS_FILE):
@@ -1121,7 +1130,60 @@ def _record_visit(ip):
         day_list.append(ip_hash)
         visits[day] = day_list
         _save_visits(visits)
+    # Hour bucket for the hour-level UV chart. Same visitor counted once
+    # per hour (an IP active at 10:00 and 11:00 counts in both buckets —
+    # that's what an hourly UV series is supposed to show).
+    _record_visit_hour(ip_hash)
     return True
+
+# ---------------------------------------------------------------------------
+# Hourly unique-visitor persistence (visits_hourly.json)
+# ---------------------------------------------------------------------------
+
+def _load_visits_hourly():
+    """Shape: { "YYYY-MM-DDTHH": ["<ip-hash>", ...], ... }"""
+    if not os.path.isfile(VISITS_HOURLY_FILE):
+        return {}
+    try:
+        with open(VISITS_HOURLY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _save_visits_hourly(data):
+    tmp_path = VISITS_HOURLY_FILE + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp_path, VISITS_HOURLY_FILE)
+
+# Hour buckets accumulate 24 entries/day of IP-hash lists, so unlike the
+# daily file they need pruning. 30 days is plenty for the dashboard (the
+# hour view only ever shows the last 24h) while keeping the file small.
+HOURLY_RETENTION_DAYS = 30
+
+def _record_visit_hour(ip_hash):
+    if not ip_hash:
+        return
+    key = _this_hour_str()
+    cutoff = (
+        datetime.datetime.utcnow()
+        + datetime.timedelta(hours=8)
+        - datetime.timedelta(days=HOURLY_RETENTION_DAYS)
+    ).strftime("%Y-%m-%dT%H")
+    with _visits_hourly_lock:
+        data = _load_visits_hourly()
+        bucket = data.get(key)
+        if not isinstance(bucket, list):
+            bucket = []
+        if ip_hash in bucket:
+            return
+        bucket.append(ip_hash)
+        data[key] = bucket
+        # Drop stale hour buckets so the file can't grow unbounded.
+        for k in [k for k in data if not isinstance(k, str) or k < cutoff]:
+            data.pop(k, None)
+        _save_visits_hourly(data)
 
 # ---------------------------------------------------------------------------
 # Daily metrics persistence (daily.json)
@@ -1190,6 +1252,11 @@ def _bump_daily(metric, amount=1, day=None):
     Writes are serialised under _daily_lock and flushed on a background
     thread so callers stay non-blocking; the in-memory value is updated
     immediately so the very next dashboard read sees it.
+
+    Also mirrors the increment into the matching HOUR bucket (hourly.json)
+    so the dashboard can chart hour-level trends. Both writes happen in
+    the same call site so a metric can never be counted by day but
+    missed by hour.
     """
     if metric not in _DAILY_METRICS:
         return
@@ -1209,6 +1276,79 @@ def _bump_daily(metric, amount=1, day=None):
         t.start()
     except Exception:
         _flush_daily()
+
+    # Only mirror into an hour bucket for "now" — a back-dated daily
+    # bump has no meaningful hour to attribute it to.
+    if day == _today_str():
+        _bump_hourly(metric, amount)
+
+# ---------------------------------------------------------------------------
+# Hourly metrics persistence (hourly.json)
+# ---------------------------------------------------------------------------
+# Same shape/semantics as daily.json, just keyed by "YYYY-MM-DDTHH".
+# Required because daily.json can't answer "what happened between 14:00
+# and 15:00?" — the dashboard's hour view needs its own ledger.
+
+_hourly_cache = None
+
+def _load_hourly():
+    global _hourly_cache
+    if _hourly_cache is not None:
+        return _hourly_cache
+    data = {}
+    if os.path.isfile(HOURLY_FILE):
+        try:
+            with open(HOURLY_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    _hourly_cache = data
+    return data
+
+def _flush_hourly():
+    stats = _hourly_cache
+    if stats is None:
+        return
+    tmp_path = HOURLY_FILE + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, HOURLY_FILE)
+    except OSError:
+        pass
+
+def _bump_hourly(metric, amount=1):
+    """Increment `metric` for the current UTC+8 hour bucket."""
+    if metric not in _DAILY_METRICS:
+        return
+    key = _this_hour_str()
+    cutoff = (
+        datetime.datetime.utcnow()
+        + datetime.timedelta(hours=8)
+        - datetime.timedelta(days=HOURLY_RETENTION_DAYS)
+    ).strftime("%Y-%m-%dT%H")
+    with _hourly_lock:
+        data = _load_hourly()
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            entry = {}
+        for k in _DAILY_METRICS:
+            if not isinstance(entry.get(k), int):
+                entry[k] = 0
+        entry[metric] = int(entry.get(metric, 0)) + int(amount)
+        data[key] = entry
+        # Prune stale hour buckets (same retention as the UV ledger).
+        for k in [k for k in data if not isinstance(k, str) or k < cutoff]:
+            data.pop(k, None)
+    try:
+        t = threading.Thread(target=_flush_hourly, daemon=True)
+        t.start()
+    except Exception:
+        _flush_hourly()
 
 def _daily_series(days=30, months=12):
     """
@@ -1288,6 +1428,60 @@ def _daily_series(days=30, months=12):
         monthly.append(agg)
 
     return daily, monthly
+
+def _hourly_series(hours=24):
+    """
+    Build the hour-level rollup the dashboard's "按小时" view renders.
+
+    Returns a list of `hours` entries ascending, ending at the current
+    hour (UTC+8). UV per hour comes from visits_hourly.json — an IP is
+    counted once within that hour, so the same visitor browsing at 14:00
+    and again at 15:00 appears in both buckets (that is what an hourly
+    active-user series should show). Every other metric comes from
+    hourly.json.
+
+    Each entry: { hour, label, uv, opens, plays, ends,
+                 ad_impressions, ad_clicks, ad_ctr, likes }
+    where `hour` is the raw "YYYY-MM-DDTHH" bucket key and `label` is a
+    chart-friendly "HH:00" (midnight or the first bucket of a new day
+    gets the date prefix so a 24h window spanning two days stays
+    unambiguous).
+    """
+    hourly_visits = _load_visits_hourly()
+    data = _load_hourly()
+    now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    # Truncate to the top of the current hour, then walk back.
+    base = now.replace(minute=0, second=0, microsecond=0)
+
+    out = []
+    for i in range(hours - 1, -1, -1):
+        ts = base - datetime.timedelta(hours=i)
+        key = ts.strftime("%Y-%m-%dT%H")
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            entry = {}
+        imp = int(entry.get("ad_impressions") or 0)
+        clk = int(entry.get("ad_clicks") or 0)
+        label = ts.strftime("%H:00")
+        # Prefix the date on midnight (or on the leftmost bucket) so a
+        # rolling 24h window that crosses a day boundary is readable.
+        if ts.hour == 0 or i == hours - 1:
+            label = ts.strftime("%m-%d %H:00")
+        out.append(
+            {
+                "hour": key,
+                "label": label,
+                "uv": len(hourly_visits.get(key) or []),
+                "opens": int(entry.get("opens") or 0),
+                "plays": int(entry.get("plays") or 0),
+                "ends": int(entry.get("ends") or 0),
+                "ad_impressions": imp,
+                "ad_clicks": clk,
+                "ad_ctr": round(clk / imp * 100, 2) if imp > 0 else 0.0,
+                "likes": int(entry.get("likes") or 0),
+            }
+        )
+    return out
 
 # ---------------------------------------------------------------------------
 # Likes persistence (likes.json)
@@ -2464,10 +2658,12 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             series.append({"date": d, "uv": n})
             total_uv += n
 
-        # Daily + monthly trend rollups for every charted metric (UV,
-        # plays/opens/ends, ad impressions/clicks, likes). UV comes from
-        # visits.json; everything else from daily.json.
+        # Daily + monthly + hourly trend rollups for every charted metric
+        # (UV, plays/opens/ends, ad impressions/clicks, likes). UV comes
+        # from visits.json / visits_hourly.json; everything else from
+        # daily.json / hourly.json.
         daily_trend, monthly_trend = _daily_series(days=30, months=12)
+        hourly_trend = _hourly_series(hours=24)
 
         today_key = today.strftime("%Y-%m-%d")
         today_uv = len(visits.get(today_key) or [])
@@ -2524,6 +2720,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                     "total_30d": total_uv,
                     "daily": daily_trend,
                     "monthly": monthly_trend,
+                    "hourly": hourly_trend,
                 },
                 "likes": {
                     "ranking": likes_items,
@@ -2559,6 +2756,7 @@ def main():
     print("Ads stats:     %s" % ADS_STATS_FILE)
     print("Visits file:   %s" % VISITS_FILE)
     print("Daily file:    %s" % DAILY_FILE)
+    print("Hourly file:   %s" % HOURLY_FILE)
     cos_status = "存在" if os.path.isfile(COS_CONFIG_FILE) else "未配置（可拷贝 cos_config.example.json）"
     print("COS config:    %s  [%s]" % (COS_CONFIG_FILE, cos_status))
     print("Admin page:    http://%s:%d/admin.html  (password: %s)" % (bind, port, ADMIN_PASSWORD))

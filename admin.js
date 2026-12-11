@@ -922,7 +922,8 @@
           });
       }
       if (gran) {
-        trendGranularity = gran === "month" ? "month" : "day";
+        trendGranularity =
+          gran === "hour" ? "hour" : gran === "month" ? "month" : "day";
         document
           .querySelectorAll('.trend-btn[data-granularity]')
           .forEach(function (b) {
@@ -933,9 +934,11 @@
           });
         if (trendHint) {
           trendHint.textContent =
-            trendGranularity === "day"
-              ? "按天统计 · 同一 IP 一天内多次访问只记一次"
-              : "按月统计 · UV 为当月每日去重人数之和";
+            trendGranularity === "hour"
+              ? "按小时统计 · 近 24 小时，同一 IP 每小时只记一次"
+              : trendGranularity === "month"
+              ? "按月统计 · UV 为当月每日去重人数之和"
+              : "按天统计 · 同一 IP 一天内多次访问只记一次";
         }
       }
       renderTrend();
@@ -1128,6 +1131,7 @@
 
     const visits = data.visits || {};
     trendData = {
+      hourly: Array.isArray(visits.hourly) ? visits.hourly : [],
       daily: Array.isArray(visits.daily) ? visits.daily : [],
       monthly: Array.isArray(visits.monthly) ? visits.monthly : [],
     };
@@ -1229,11 +1233,21 @@
 
   let trendMetric = "uv";
   let trendGranularity = "day";
-  let trendData = { daily: [], monthly: [] };
+  let trendData = { hourly: [], daily: [], monthly: [] };
 
   function trendRows() {
-    const src = trendGranularity === "day" ? trendData.daily : trendData.monthly;
+    const src =
+      trendGranularity === "hour"
+        ? trendData.hourly
+        : trendGranularity === "month"
+        ? trendData.monthly
+        : trendData.daily;
     return Array.isArray(src) ? src : [];
+  }
+
+  // Each granularity stores its x-axis value under a different key.
+  function trendLabel(row) {
+    return row.label || row.date || row.month || row.hour || "";
   }
 
   function renderTrend() {
@@ -1263,7 +1277,7 @@
         const v = key(r);
         const pct = max > 0 ? Math.round((v / max) * 100) : 0;
         const h = v > 0 ? Math.max(pct, 4) : 0;
-        const label = r.date || r.month || "";
+        const label = trendLabel(r);
         return (
           '<div class="uv-bar" data-v="' +
           esc(v) +
@@ -1282,20 +1296,17 @@
       })
       .join("");
 
-    // Bar count varies (30 days vs 12 months) → column template follows.
+    // Bar count varies (24 hours / 30 days / 12 months) → column
+    // template follows.
     uvChart.style.gridTemplateColumns =
       "repeat(" + rows.length + ", minmax(0, 1fr))";
 
     // x-axis ticks: first / middle / last, so long series stay readable.
     if (trendAxis) {
-      const first = rows[0].date || rows[0].month || "";
-      const last = rows[rows.length - 1].date || rows[rows.length - 1].month || "";
+      const first = trendLabel(rows[0]);
+      const last = trendLabel(rows[rows.length - 1]);
       const mid =
-        rows.length > 2
-          ? rows[Math.floor(rows.length / 2)].date ||
-            rows[Math.floor(rows.length / 2)].month ||
-            ""
-          : "";
+        rows.length > 2 ? trendLabel(rows[Math.floor(rows.length / 2)]) : "";
       trendAxis.innerHTML = mid
         ? "<span>" + esc(first) + "</span><span>" + esc(mid) + "</span><span>" + esc(last) + "</span>"
         : "<span>" + esc(first) + "</span><span></span><span>" + esc(last) + "</span>";
@@ -1303,6 +1314,12 @@
 
     if (trendSummary) {
       const avg = rows.length ? Math.round(total / rows.length) : 0;
+      const avgLabel =
+        trendGranularity === "hour"
+          ? "时均"
+          : trendGranularity === "month"
+          ? "月均"
+          : "日均";
       trendSummary.innerHTML =
         '<span class="trend-sum-item">当前指标：<b>' +
         esc(meta.label) +
@@ -1313,7 +1330,7 @@
         esc(meta.unit) +
         "</b></span>" +
         '<span class="trend-sum-item">' +
-        (trendGranularity === "day" ? "日均" : "月均") +
+        esc(avgLabel) +
         "：<b>" +
         esc(formatNumber(avg)) +
         " " +
@@ -1339,9 +1356,11 @@
     }
     if (trendDetailHint) {
       trendDetailHint.textContent =
-        trendGranularity === "day"
-          ? "近 " + rows.length + " 天"
-          : "近 " + rows.length + " 个月";
+        trendGranularity === "hour"
+          ? "近 " + rows.length + " 小时"
+          : trendGranularity === "month"
+          ? "近 " + rows.length + " 个月"
+          : "近 " + rows.length + " 天";
     }
 
     const items = [
