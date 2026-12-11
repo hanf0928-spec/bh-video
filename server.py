@@ -1215,6 +1215,49 @@ def _record_visit_hour(ip_hash):
             data.pop(k, None)
         _save_visits_hourly(data)
 
+def _backfill_visits_from_hours():
+    """
+    Rebuild missing day buckets by unioning the hour buckets behind them.
+
+    visits.json and visits_hourly.json are two views of the same traffic.
+    A deploy that removes one but not the other (git clean, reset --hard,
+    a lost write, an operator deleting the "wrong" JSON) leaves the day
+    and hour charts disagreeing: the hour view still has today's visitors
+    while the day view restarted at 0.
+
+    Since both files store the same IP hashes, the day bucket can be
+    reconstructed: day_hashes ⊇ union(hour_hashes of that day). Only
+    adds, never removes, so it is safe and idempotent.
+
+    Returns the list of day keys that were repaired.
+    """
+    hourly = _load_visits_hourly()
+    per_day = {}
+    for key, hashes in hourly.items():
+        if not isinstance(key, str) or "T" not in key or not isinstance(hashes, list):
+            continue
+        per_day.setdefault(key.split("T", 1)[0], []).extend(hashes)
+    if not per_day:
+        return []
+
+    repaired = []
+    with _visits_lock:
+        visits = _load_visits()
+        changed = False
+        for day, hashes in per_day.items():
+            existing = visits.get(day)
+            if not isinstance(existing, list):
+                existing = []
+            before = len(set(existing))
+            merged = set(existing).union(hashes)
+            if len(merged) > before:
+                visits[day] = sorted(merged)
+                changed = True
+                repaired.append(day)
+        if changed:
+            _save_visits(visits)
+    return repaired
+
 # ---------------------------------------------------------------------------
 # Daily metrics persistence (daily.json)
 # ---------------------------------------------------------------------------
@@ -1458,6 +1501,98 @@ def _daily_series(days=30, months=12):
         monthly.append(agg)
 
     return daily, monthly
+
+def _unique_uv(day_keys=None, hour_keys=None, visits=None, hourly=None):
+    """
+    Count DISTINCT visitors across a set of buckets.
+
+    Per-bucket UV (len(bucket)) is correct for that bucket, but summing
+    buckets is only a "visitor-days" / "visitor-hours" figure — one
+    person browsing across three hours inflates the total three times.
+    Any headline "合计" for UV has to union the IP hashes first, which is
+    what this does. Same hashing everywhere, so a day bucket and an hour
+    bucket can be unioned directly.
+
+    `visits` / `hourly` are the already-loaded dicts; pass them in to
+    avoid re-reading the JSON files for every window.
+    """
+    seen = set()
+    if day_keys:
+        if visits is None:
+            visits = _load_visits()
+        for key in day_keys:
+            seen.update(visits.get(key) or [])
+    if hour_keys:
+        if hourly is None:
+            hourly = _load_visits_hourly()
+        for key in hour_keys:
+            seen.update(hourly.get(key) or [])
+    return len(seen)
+
+def _uv_windows():
+    """
+    Deduplicated UV for every window the dashboard shows, using the same
+    bucket ranges as _daily_series() / _hourly_series() so the numbers
+    always line up with the bars.
+    """
+    now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    base = now.replace(minute=0, second=0, microsecond=0)
+    visits = _load_visits()
+    hourly = _load_visits_hourly()
+
+    def _day(i):
+        return (now - datetime.timedelta(days=i)).strftime("%Y-%m-%d")
+
+    def _hour(i):
+        return (base - datetime.timedelta(hours=i)).strftime("%Y-%m-%dT%H")
+
+    def _uv(days=None, hours=None):
+        return _unique_uv(days, hours, visits, hourly)
+
+    month_key = now.strftime("%Y-%m")
+    months_12 = set()
+    y, m = now.year, now.month
+    for _ in range(12):
+        months_12.add("%04d-%02d" % (y, m))
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+
+    days_30 = [_day(i) for i in range(29, -1, -1)]
+    hours_24 = [_hour(i) for i in range(23, -1, -1)]
+
+    def _days_in(months):
+        return [k for k in visits if isinstance(k, str) and k[:7] in months]
+
+    return {
+        "today": _uv(days=[_day(0)]),
+        "hour": _uv(hours=[_hour(0)]),
+        "last_24h": _uv(hours=hours_24),
+        "last_30d": _uv(days=days_30),
+        # Month / year windows use day buckets: they are the source of
+        # truth for "who visited", while hour buckets only roll back 30
+        # days and would undercount a long window.
+        "this_month": _uv(days=_days_in({month_key})),
+        "last_12mo": _uv(days=_days_in(months_12)),
+        # Aliases matching the three chart windows exactly, so the front
+        # end never has to guess which window a 合计 belongs to.
+        "window_day": _uv(days=days_30),
+        "window_hour": _uv(hours=hours_24),
+        "window_month": _uv(days=_days_in(months_12)),
+        # Which buckets each window was built from. The hour view reads
+        # visits_hourly.json, the day view reads visits.json; if those two
+        # files ever diverge (e.g. one was deleted on deploy) the totals
+        # will differ and this makes the cause visible instead of looking
+        # like an arithmetic bug.
+        "sources": {
+            "today_day_buckets": len(visits.get(_day(0)) or []),
+            "today_hour_buckets": sum(
+                len(hourly.get(k) or []) for k in hourly
+                if isinstance(k, str) and k.startswith(_day(0))
+            ),
+        },
+    }
 
 def _hourly_series(hours=24):
     """
@@ -1729,15 +1864,19 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                 for h in buf
             )
             if not already_cached:
-                # Any URL that carries a cache-busting ``?v=`` suffix
-                # (we emit one on every static reference in index.html /
-                # player.html / admin.html) is safe to cache forever —
-                # a code change bumps v= and dodges the stale copy.
-                if has_version and not path.endswith(self._NO_CACHE_SUFFIXES):
+                # HTML must revalidate ALWAYS, even when it carries a
+                # ``?v=`` suffix. The page references versioned assets
+                # inside it, so caching the page itself means a deploy
+                # never reaches the browser — and an edge cache (EdgeOne)
+                # will happily hold that stale copy for a year. Only real
+                # assets (js/css/img) are safe to mark immutable, because
+                # a code change bumps *their* ?v= and gets a new URL.
+                is_doc = path.endswith(self._NO_CACHE_SUFFIXES) or path == "/" or path.endswith("/")
+                if has_version and not is_doc:
                     self.send_header(
                         "Cache-Control", "public, max-age=31536000, immutable"
                     )
-                elif path.endswith(self._NO_CACHE_SUFFIXES) or path == "/" or path.endswith("/"):
+                elif is_doc:
                     self.send_header("Cache-Control", "no-cache, must-revalidate")
                     self.send_header("Pragma", "no-cache")
                     self.send_header("Expires", "0")
@@ -2707,6 +2846,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         # daily.json / hourly.json.
         daily_trend, monthly_trend = _daily_series(days=30, months=12)
         hourly_trend = _hourly_series(hours=24)
+        uv_unique = _uv_windows()
 
         today_key = today.strftime("%Y-%m-%d")
         today_uv = len(visits.get(today_key) or [])
@@ -2761,6 +2901,11 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                     "today": today_uv,
                     "last_30_days": series,
                     "total_30d": total_uv,
+                    # Deduplicated UV. `total_30d` above (and the per-day
+                    # `daily` rows) sum buckets, so one visitor showing up
+                    # on 10 days counts 10 times. Any "合计" headline must
+                    # use these instead, or day and hour views disagree.
+                    "uv_unique": uv_unique,
                     "daily": daily_trend,
                     "monthly": monthly_trend,
                     "hourly": hourly_trend,
@@ -2795,6 +2940,17 @@ def main():
     # Drop counters for ad positions that no longer exist on the page
     # (bottom/float were retired) so the dashboard can't show frozen rows.
     _prune_retired_ad_slots()
+
+    # Heal a day bucket that lost visits while the hour buckets survived
+    # (typically: a deploy deleted visits.json but not visits_hourly.json).
+    # Without this the "按天" chart reads 0 while "按小时" shows traffic.
+    try:
+        healed = _backfill_visits_from_hours()
+        if healed:
+            print("[bh-video] backfilled daily UV from hour buckets: %s"
+                  % ", ".join(sorted(healed)))
+    except Exception as e:  # noqa: BLE001 - never block startup
+        print("[bh-video] visit backfill skipped: %s" % e)
 
     server = ThreadingHTTPServer((bind, port), BHVideoHandler)
     print("BH-video server running at http://%s:%d/" % (bind, port))

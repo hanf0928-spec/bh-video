@@ -1136,6 +1136,10 @@
       daily: Array.isArray(visits.daily) ? visits.daily : [],
       monthly: Array.isArray(visits.monthly) ? visits.monthly : [],
     };
+    uvUnique =
+      visits.uv_unique && typeof visits.uv_unique === "object"
+        ? visits.uv_unique
+        : {};
 
     renderKpis(data);
     renderTrend();
@@ -1151,7 +1155,13 @@
     const likes = data.likes || {};
 
     kpiUvToday.textContent = formatNumber(visits.today || 0);
-    kpiUv30.textContent = formatNumber(visits.total_30d || 0);
+    // 30-day UV must be deduplicated: summing per-day buckets counts the
+    // same person once per visit day. uv_unique.last_30d unions the IP
+    // hashes, so it agrees with the trend chart's 合计.
+    var uvUnique = visits.uv_unique || {};
+    kpiUv30.textContent = formatNumber(
+      typeof uvUnique.last_30d === "number" ? uvUnique.last_30d : visits.total_30d || 0
+    );
 
     kpiPlays.textContent = formatNumber(videos.plays || 0);
     kpiOpens.textContent = formatNumber(videos.opens || 0);
@@ -1235,6 +1245,9 @@
   let trendMetric = "uv";
   let trendGranularity = "day";
   let trendData = { hourly: [], daily: [], monthly: [] };
+  // Deduplicated UV per window, straight from the backend. Bucket sums
+  // are "visitor-days"/"visitor-hours"; these are actual people.
+  let uvUnique = {};
 
   function trendRows() {
     const src =
@@ -1247,6 +1260,20 @@
   }
 
   // Each granularity stores its x-axis value under a different key.
+  // Deduplicated UV for the currently selected window ("day" → last 30
+  // days, "hour" → last 24 hours, "month" → last 12 months). Undefined
+  // when the backend is too old to send it.
+  function dedupUvForWindow() {
+    if (!uvUnique || typeof uvUnique !== "object") return undefined;
+    const k =
+      trendGranularity === "hour"
+        ? uvUnique.window_hour
+        : trendGranularity === "month"
+        ? uvUnique.window_month
+        : uvUnique.window_day;
+    return typeof k === "number" ? k : undefined;
+  }
+
   function trendLabel(row) {
     return row.label || row.date || row.month || row.hour || "";
   }
@@ -1321,14 +1348,32 @@
           : trendGranularity === "month"
           ? "月均"
           : "日均";
+      // For UV the plain array sum is a bucket sum (visitor-days or
+      // visitor-hours), not a head count. Show the deduplicated number
+      // when the backend has it, and keep the bucket sum as a footnote
+      // so the two can never look like a contradiction again.
+      let totalText = formatNumber(total) + " " + meta.unit;
+      let footnote = "";
+      if (trendMetric === "uv") {
+        const uniq = dedupUvForWindow();
+        if (typeof uniq === "number") {
+          totalText = formatNumber(uniq) + " " + meta.unit;
+          footnote =
+            '<span class="trend-sum-item trend-sum-note">' +
+            esc(avgLabel === "时均" ? "各小时相加" : avgLabel === "月均" ? "各月相加" : "各天相加") +
+            "：" +
+            esc(formatNumber(total)) +
+            " " +
+            esc(meta.unit) +
+            "（含重复访客）</span>";
+        }
+      }
       trendSummary.innerHTML =
         '<span class="trend-sum-item">当前指标：<b>' +
         esc(meta.label) +
         "</b></span>" +
         '<span class="trend-sum-item">合计：<b>' +
-        esc(formatNumber(total)) +
-        " " +
-        esc(meta.unit) +
+        esc(totalText) +
         "</b></span>" +
         '<span class="trend-sum-item">' +
         esc(avgLabel) +
@@ -1341,7 +1386,8 @@
         esc(formatNumber(max)) +
         " " +
         esc(meta.unit) +
-        "</b></span>";
+        "</b></span>" +
+        footnote;
     }
 
     renderTrendDetail();
@@ -1379,16 +1425,27 @@
         const vals = rows.map(function (r) {
           return Number(r[it.key]) || 0;
         });
-        const total = vals.reduce(function (a, b) {
+        let total = vals.reduce(function (a, b) {
           return a + b;
         }, 0);
-        const avg = Math.round(total / vals.length);
+        // Same rule as the chart summary: UV is a head count, so the
+        // 合计 column must be deduplicated rather than a bucket sum.
+        let foot = "";
+        if (it.key === "uv") {
+          const uniq = dedupUvForWindow();
+          if (typeof uniq === "number") {
+            foot = "（去重，各桶相加 " + formatNumber(total) + "）";
+            total = uniq;
+          }
+        }
+        const avg = vals.length ? Math.round(total / vals.length) : 0;
         const peak = Math.max.apply(null, vals);
         return (
           "<tr><td>" +
           esc(it.label) +
           '</td><td class="num">' +
           esc(formatNumber(total)) +
+          (foot ? '<span class="trend-sum-note">' + esc(foot) + "</span>" : "") +
           '</td><td class="num">' +
           esc(formatNumber(avg)) +
           '</td><td class="num">' +

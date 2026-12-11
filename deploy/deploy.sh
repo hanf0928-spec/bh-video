@@ -33,13 +33,22 @@ SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [ "$SOURCE_ROOT" != "$PROJECT_DIR" ]; then
     echo "==> Syncing source into $PROJECT_DIR …"
     mkdir -p "$PROJECT_DIR"
+    # NOTE: every runtime JSON under $PROJECT_DIR is excluded here. An
+    # rsync exclude also protects the destination from --delete, so the
+    # live counters and the visit ledgers are never wiped by a deploy.
+    # Adding a new runtime file? Add it to this list AND to .gitignore.
     rsync -a --delete \
         --exclude '.git' \
         --exclude 'views.json' \
         --exclude 'videos.local.json' \
         --exclude 'ads_stats.json' \
         --exclude 'visits.json' \
+        --exclude 'visits_hourly.json' \
+        --exclude 'daily.json' \
+        --exclude 'hourly.json' \
+        --exclude 'likes.json' \
         --exclude 'cos_config.json' \
+        --exclude 'server.log' \
         "$SOURCE_ROOT/" "$PROJECT_DIR/"
 fi
 

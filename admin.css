@@ -349,6 +349,16 @@
   font-weight: 700;
 }
 
+/* Secondary note next to a primary number — e.g. the "含重复访客"
+   bucket sum shown beside the deduplicated UV total. */
+.trend-sum-note {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  opacity: 0.8;
+  font-weight: 400;
+  margin-left: 4px;
+}
+
 .trend-axis {
   display: flex;
   justify-content: space-between;
