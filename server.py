@@ -73,6 +73,13 @@ VISITS_HOURLY_FILE = os.path.join(ROOT_DIR, "visits_hourly.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 
+# Bumped whenever the overview payload's shape or the stats semantics
+# change. Echoed in /api/admin/overview and checked by admin.js: a
+# frontend that expects a newer build than the backend reports shows a
+# warning instead of silently rendering numbers under the wrong
+# assumptions (that is how "day 10 vs hour 39" got past QA twice).
+API_BUILD = "2026-12-11-stats-dedup-2"
+
 # File-extension buckets used when scanning a COS prefix for a drama series.
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".ts", ".m3u8", ".flv")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
@@ -1423,10 +1430,45 @@ def _bump_hourly(metric, amount=1):
     except Exception:
         _flush_hourly()
 
+def _merged_day_hashes(visits=None, hourly=None):
+    """
+    Per-day visitor hashes: the day bucket UNION every hour bucket of
+    that day.
+
+    Why union rather than trust visits.json: it is the ONLY way the day
+    view and the hour view can't contradict each other. The two files
+    hold the same IP hashes under different keys, so any situation where
+    one is truncated, deleted, restored from an older backup or written
+    partially (a crashed flush, a deploy that removed one file) makes
+    the day chart show fewer people than the hour chart demonstrably
+    saw. Unioning on read makes the hour buckets a second source of
+    truth for recent days, and costs nothing — the hourly file is
+    already capped at 30 days.
+
+    Old days (past the hour-retention window) simply have no hour
+    buckets left and fall back to the day bucket alone.
+
+    Returns { "YYYY-MM-DD": set(ip_hash), ... }.
+    """
+    if visits is None:
+        visits = _load_visits()
+    if hourly is None:
+        hourly = _load_visits_hourly()
+
+    merged = {}
+    for day, hashes in visits.items():
+        if isinstance(day, str) and isinstance(hashes, list):
+            merged[day] = set(hashes)
+    for key, hashes in hourly.items():
+        if not isinstance(key, str) or "T" not in key or not isinstance(hashes, list):
+            continue
+        merged.setdefault(key.split("T", 1)[0], set()).update(hashes)
+    return merged
+
 def _daily_series(days=30, months=12):
     """
     Build chart-ready daily and monthly rollups from daily.json plus
-    visits.json (which is the only source of per-day UV).
+    visits.json + visits_hourly.json (which together give per-day UV).
 
     Returns (daily, monthly):
       daily   — last `days` days ascending, each:
@@ -1438,9 +1480,13 @@ def _daily_series(days=30, months=12):
                 Where UV is the SUM of daily UV in that month (i.e.
                 "visitor-days", matching how the daily chart counts)
                 and every other metric is a plain sum.
+
+    Per-day UV is the size of `_merged_day_hashes()`, not just the
+    visits.json bucket, so the day chart can never show fewer people
+    than the hour chart for the same date.
     """
-    visits = _load_visits()
     data = _load_daily()
+    merged = _merged_day_hashes()
     now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
 
     def _metrics_for(day_key):
@@ -1450,7 +1496,7 @@ def _daily_series(days=30, months=12):
         imp = int(entry.get("ad_impressions") or 0)
         clk = int(entry.get("ad_clicks") or 0)
         return {
-            "uv": len(visits.get(day_key) or []),
+            "uv": len(merged.get(day_key) or ()),
             "opens": int(entry.get("opens") or 0),
             "plays": int(entry.get("plays") or 0),
             "ends": int(entry.get("ends") or 0),
@@ -1482,10 +1528,10 @@ def _daily_series(days=30, months=12):
             "uv": 0, "opens": 0, "plays": 0, "ends": 0,
             "ad_impressions": 0, "ad_clicks": 0, "likes": 0,
         }
-        for day_key, day_uv in visits.items():
-            if not isinstance(day_key, str) or not day_key.startswith(key):
+        for day_key, day_hashes in merged.items():
+            if not day_key.startswith(key):
                 continue
-            agg["uv"] += len(day_uv or [])
+            agg["uv"] += len(day_hashes)
         for day_key, entry in data.items():
             if not isinstance(day_key, str) or not day_key.startswith(key):
                 continue
@@ -1518,10 +1564,11 @@ def _unique_uv(day_keys=None, hour_keys=None, visits=None, hourly=None):
     """
     seen = set()
     if day_keys:
-        if visits is None:
-            visits = _load_visits()
+        # Unioned per-day hashes, so a day contributes everyone its hour
+        # buckets saw even if visits.json under-reported that date.
+        merged = _merged_day_hashes(visits, hourly)
         for key in day_keys:
-            seen.update(visits.get(key) or [])
+            seen.update(merged.get(key) or ())
     if hour_keys:
         if hourly is None:
             hourly = _load_visits_hourly()
@@ -2831,12 +2878,16 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             }
 
         # Daily UV time series: last 30 days (including today) sorted asc.
+        # Uses the merged per-day hashes, i.e. exactly what the daily
+        # trend chart plots — this legacy `last_30_days` array and the
+        # `daily` array below must never disagree.
         today = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+        merged_days = _merged_day_hashes(visits, _load_visits_hourly())
         series = []
         total_uv = 0
         for i in range(29, -1, -1):
             d = (today - datetime.timedelta(days=i)).strftime("%Y-%m-%d")
-            n = len(visits.get(d) or [])
+            n = len(merged_days.get(d) or ())
             series.append({"date": d, "uv": n})
             total_uv += n
 
@@ -2849,7 +2900,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         uv_unique = _uv_windows()
 
         today_key = today.strftime("%Y-%m-%d")
-        today_uv = len(visits.get(today_key) or [])
+        today_uv = len(merged_days.get(today_key) or ())
 
         # Overall totals so the dashboard can show headline numbers.
         total_opens = sum(int(e.get("opens") or 0) for e in play_stats.values() if isinstance(e, dict))
@@ -2880,6 +2931,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             HTTPStatus.OK,
             {
                 "ok": True,
+                "api_build": API_BUILD,
                 "generated_at": today.strftime("%Y-%m-%d %H:%M:%S"),
                 "videos": {
                     "episodes": play_stats,

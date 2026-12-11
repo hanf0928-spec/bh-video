@@ -349,6 +349,22 @@
   font-weight: 700;
 }
 
+/* Version-mismatch banner: frontend newer than the backend serving it. */
+.admin-build-warn {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 176, 32, 0.45);
+  background: rgba(255, 176, 32, 0.1);
+  color: #ffcf7a;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.admin-build-warn[hidden] {
+  display: none;
+}
+
 /* Secondary note next to a primary number — e.g. the "含重复访客"
    bucket sum shown beside the deduplicated UV total. */
 .trend-sum-note {

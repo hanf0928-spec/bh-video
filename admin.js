@@ -33,6 +33,7 @@
   const refreshBtn = document.getElementById("refreshBtn");
   const logoutBtn = document.getElementById("logoutBtn");
   const generatedAt = document.getElementById("generatedAt");
+  const buildWarn = document.getElementById("buildWarn");
 
   const kpiUvToday = document.getElementById("kpiUvToday");
   const kpiUv30 = document.getElementById("kpiUv30");
@@ -153,6 +154,18 @@
   function formatNumber(n) {
     const num = Number(n) || 0;
     return num.toLocaleString("zh-CN");
+  }
+
+  // Averages of small counts (10 visitors over 30 days = 0.3) must not be
+  // rounded to "0" — that reads as "no traffic" next to 合计 10. Keep one
+  // decimal until the value is large enough for integers to be honest.
+  function formatAvg(sum, count) {
+    if (!count) return "0";
+    const avg = (Number(sum) || 0) / count;
+    if (avg > 0 && avg < 10) {
+      return avg.toFixed(1).replace(/\.0$/, "");
+    }
+    return formatNumber(Math.round(avg));
   }
 
   /* ---------- Login ---------- */
@@ -1127,8 +1140,31 @@
   }
 
   /* ---------- Render ---------- */
+
+  // The backend must be at least as new as this page. If it isn't, the
+  // UV totals silently fall back to bucket sums and the day/hour views
+  // look like they disagree — so say it out loud instead.
+  const EXPECTED_API_BUILD = "2026-12-11-stats-dedup-2";
+
+  function checkBuild(data) {
+    if (!buildWarn) return;
+    const got = data.api_build || "";
+    if (got === EXPECTED_API_BUILD) {
+      buildWarn.hidden = true;
+      buildWarn.textContent = "";
+      return;
+    }
+    buildWarn.hidden = false;
+    buildWarn.textContent = got
+      ? "后端版本（" + got + "）与页面版本（" + EXPECTED_API_BUILD +
+        "）不一致，UV 合计可能仍是各桶直接相加。请重启服务并清理缓存后再看。"
+      : "后端没有返回版本号，说明服务器还在跑旧代码。UV 合计此时是各桶相加，" +
+        "与按天/按小时首个柱子对应的不是同一口径。请部署最新代码并重启服务。";
+  }
+
   function renderAll(data) {
     generatedAt.textContent = "数据生成于 " + (data.generated_at || "-");
+    checkBuild(data);
 
     const visits = data.visits || {};
     trendData = {
@@ -1341,7 +1377,6 @@
     }
 
     if (trendSummary) {
-      const avg = rows.length ? Math.round(total / rows.length) : 0;
       const avgLabel =
         trendGranularity === "hour"
           ? "时均"
@@ -1354,9 +1389,11 @@
       // so the two can never look like a contradiction again.
       let totalText = formatNumber(total) + " " + meta.unit;
       let footnote = "";
+      let basis = total;
       if (trendMetric === "uv") {
         const uniq = dedupUvForWindow();
         if (typeof uniq === "number") {
+          basis = uniq;
           totalText = formatNumber(uniq) + " " + meta.unit;
           footnote =
             '<span class="trend-sum-item trend-sum-note">' +
@@ -1378,7 +1415,7 @@
         '<span class="trend-sum-item">' +
         esc(avgLabel) +
         "：<b>" +
-        esc(formatNumber(avg)) +
+        esc(formatAvg(basis, rows.length)) +
         " " +
         esc(meta.unit) +
         "</b></span>" +
@@ -1438,7 +1475,6 @@
             total = uniq;
           }
         }
-        const avg = vals.length ? Math.round(total / vals.length) : 0;
         const peak = Math.max.apply(null, vals);
         return (
           "<tr><td>" +
@@ -1447,7 +1483,7 @@
           esc(formatNumber(total)) +
           (foot ? '<span class="trend-sum-note">' + esc(foot) + "</span>" : "") +
           '</td><td class="num">' +
-          esc(formatNumber(avg)) +
+          esc(formatAvg(total, vals.length)) +
           '</td><td class="num">' +
           esc(formatNumber(peak)) +
           "</td></tr>"

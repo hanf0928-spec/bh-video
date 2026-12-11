@@ -6,7 +6,7 @@
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css?v=20261037" />
-  <link rel="stylesheet" href="admin.css?v=20261214" />
+  <link rel="stylesheet" href="admin.css?v=20261215" />
 </head>
 <body class="admin-page">
   <!-- ========== Login screen ========== -->
@@ -49,6 +49,11 @@
 
     <!-- ===== Tab: overview ===== -->
     <main id="tab-overview" class="admin-main admin-tab-panel">
+      <!-- Shown only when the backend is older than this page expects.
+           Stale HTML/JS behind an edge cache used to make wrong numbers
+           look like wrong math; this makes the cause explicit. -->
+      <div id="buildWarn" class="admin-build-warn" hidden></div>
+
       <!-- Headline KPIs -->
       <div class="kpi-row">
         <div class="kpi-card">
@@ -449,6 +454,6 @@
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261214"></script>
+  <script src="admin.js?v=20261215"></script>
 </body>
 </html>
