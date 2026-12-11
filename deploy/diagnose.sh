@@ -24,6 +24,24 @@ rule() { printf '\n=== %s\n' "$1"; }
 ok()   { printf '  [ OK ] %s\n' "$1"; }
 bad()  { printf '  [FAIL] %s\n' "$1"; FAIL=1; }
 info() { printf '         %s\n' "$1"; }
+warn() { printf '  [ ??? ] %s\n' "$1"; }
+
+# Timestamp helpers. The target is Ubuntu (GNU coreutils) but this script
+# gets run anywhere, and a portability failure must never be reported as
+# success — that is exactly how a stale process slipped through before.
+mtime_epoch() {  # <file> -> epoch seconds
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}
+epoch_str() {    # <epoch> -> "YYYY-MM-DD HH:MM:SS"
+    date -d "@$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+        || date -r "$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null
+}
+proc_start_epoch() {  # <pid> -> epoch seconds
+    _lstart="$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//')"
+    [ -n "$_lstart" ] || return 1
+    date -d "$_lstart" +%s 2>/dev/null \
+        || date -j -f '%a %b %d %T %Y' "$_lstart" +%s 2>/dev/null
+}
 
 rule "1. git working copy"
 if [ -d "$PROJECT_DIR/.git" ]; then
@@ -45,8 +63,8 @@ if grep -q 'API_BUILD' "$PROJECT_DIR/server.py" 2>/dev/null; then
 else
     bad "server.py on disk has no API_BUILD — the code never landed here"
 fi
-info "file mtime: $(date -r "$PROJECT_DIR/server.py" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
-info "file sha1 : $(sha1sum "$PROJECT_DIR/server.py" 2>/dev/null | cut -c1-12)"
+info "file mtime: $(epoch_str "$(mtime_epoch "$PROJECT_DIR/server.py")" 2>/dev/null || echo '<unknown>')"
+info "file sha1 : $(sha1sum "$PROJECT_DIR/server.py" 2>/dev/null | cut -c1-12 || shasum "$PROJECT_DIR/server.py" 2>/dev/null | cut -c1-12)"
 
 rule "3. running process"
 if ! command -v systemctl >/dev/null 2>&1; then
@@ -71,10 +89,22 @@ else
             ok "service runs the file we just inspected"
         fi
         # A process older than the file means the code changed after start.
-        if [ -n "$EXE" ] && [ -f "$EXE" ] && [ "$EXE" -ot "$PROJECT_DIR/server.py" ]; then
-            bad "server.py is NEWER than the running process — restart the service"
-        elif [ -n "$EXE" ]; then
-            ok "process started after the file was last modified"
+        # Compare TIMESTAMPS, never the two paths: when the service runs
+        # $PROJECT_DIR/server.py, `[ "$EXE" -ot "$PROJECT_DIR/server.py" ]`
+        # compares the file with itself and always reports "newer".
+        if [ -n "$EXE" ] && [ -f "$EXE" ]; then
+            PROC_START="$(proc_start_epoch "$PID" || true)"
+            FILE_MTIME="$(mtime_epoch "$PROJECT_DIR/server.py" || true)"
+            info "process start: $(epoch_str "${PROC_START:-0}" || echo '<unknown>')"
+            info "file mtime   : $(epoch_str "${FILE_MTIME:-0}" || echo '<unknown>')"
+            if [ -z "${PROC_START:-}" ] || [ -z "${FILE_MTIME:-}" ]; then
+                warn "cannot read one of the timestamps on this OS — check manually"
+            elif [ "$PROC_START" -lt "$FILE_MTIME" ]; then
+                bad "server.py was modified AFTER the process started — restart needed"
+                info "systemctl restart bh-video"
+            else
+                ok "process started after server.py was last modified"
+            fi
         fi
     fi
 fi
