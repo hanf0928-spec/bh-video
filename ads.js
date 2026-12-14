@@ -2,68 +2,114 @@
    BH Video — Ads module
    ---------------------------------------------------------
    Four kinds of ads are supported:
-     1) Top banner ad      → image/gif at the top of the page
-     2) Bottom banner ad   → image/gif at the bottom of the page
-     3) Floating box ad    → fixed small image/gif in a corner
-     4) Pre-roll video ad  → full-screen video that plays BEFORE
-                             the main video.
+     1) Top banner ad      → image/video at the top of the page
+     2) Bottom banner ad   → image/video at the bottom of the page
+     3) Floating box ad    → fixed small image/video in a corner
+     4) Pre-roll ad        → full-screen image/video that plays
+                              BEFORE the main video.
 
-   Pre-roll trigger rule (defaults: firstAfterEpisodes=5, everySeries=3):
-     Phase 1 — No ad has ever fired yet:
-       • Episodes #1..#5 of the FIRST series the viewer watches
-         are ad-free.
-       • Episode #6 of that same series triggers the FIRST ad.
-     Phase 2 — The first ad has already fired:
-       • Every `everySeries` NEW series opens triggers an ad.
-       • Switching episodes within the same series never triggers
-         an ad in phase 2.
-     The ad overlay stays for `skipAfter` seconds, then the
-     close/skip button becomes enabled.
+  Each slot can be configured as EITHER an image or a video creative
+  (`type: "image" | "video"`). Video creatives autoplay muted + loop
+  (browsers block unmuted autoplay) so they behave like a GIF.
 
-   All configuration lives in `AD_CONFIG`. Replace the URLs there
-   with real campaigns. Click targets open in a new tab.
+  Pre-roll trigger rule (defaults: firstAfterEpisodes=5, everySeries=3):
+    Phase 1 — No ad has ever fired yet:
+      • Episodes #1..#5 of the FIRST series the viewer watches
+        are ad-free.
+      • Episode #6 of that same series triggers the FIRST ad.
+    Phase 2 — The first ad has already fired:
+      • Every `everySeries` NEW series opens triggers an ad.
+      • Switching episodes within the same series never triggers
+        an ad in phase 2.
+    The ad overlay stays for `skipAfter` seconds, then the
+    close/skip button becomes enabled.
 
-   State is persisted in localStorage under `bhv.adState.v2` as a
-   small JSON blob (see `readState()` for its shape). Bumping the
-   `v2` suffix in STATE_KEY wipes it, so switching rule schemes in
-   the future won't collide with user-side cached state.
-   ========================================================= */
+  Configuration source
+  --------------------
+  `DEFAULT_AD_CONFIG` below is the built-in fallback. On boot the
+  module fetches the live config from `GET /api/ads/config` (saved by
+  the admin dashboard — media URL, click-through link, size spec and
+  skip/duration spec per slot) and merges it over the defaults. If the
+  request fails (offline dev server, etc.) the defaults are used as-is
+  so the page never ends up ad-less by accident.
+
+  Size / duration spec
+  ---------------------
+  Each slot has a recommended size and an allowed skip-time range
+  (see AD_SPECS). The admin dashboard clamps submitted values to these
+  ranges server-side; the front-end additionally clamps whatever it
+  receives so a stale/odd config file can never produce a broken
+  layout (e.g. a 0×0 floating box).
+
+  State is persisted in localStorage under `bhv.adState.v2` as a
+  small JSON blob (see `readState()` for its shape). Bumping the
+  `v2` suffix in STATE_KEY wipes it, so switching rule schemes in
+  the future won't collide with user-side cached state.
+  ========================================================= */
 
 (function () {
   "use strict";
 
-  /** ----- Public configuration ----- */
-  const AD_CONFIG = {
+  /** ----- Size / duration spec (mirrors server.py AD_SPECS) ----- */
+  const AD_SPECS = {
+    topBanner: { width: [320, 1920], height: [60, 300], skipAfter: [0, 30] },
+    bottomBanner: { width: [320, 1920], height: [60, 300], skipAfter: [0, 30] },
+    floatingBox: { width: [80, 600], height: [80, 600], skipAfter: [0, 30] },
+    preRoll: { skipAfter: [0, 60] },
+  };
+
+  function clampNum(value, fallback, range) {
+    let n = Number(value);
+    if (!isFinite(n)) n = fallback;
+    if (range) {
+      if (n < range[0]) n = range[0];
+      if (n > range[1]) n = range[1];
+    }
+    return n;
+  }
+
+  /** ----- Built-in fallback configuration (used until /api/ads/config
+   *  resolves, and whenever a field is missing from the server config).
+   *  Replace the URLs here with real campaigns if the backend is ever
+   *  unreachable. Click targets open in a new tab. */
+  const DEFAULT_AD_CONFIG = {
     // Top banner (home + player page). Set `enabled:false` to hide.
     topBanner: {
       enabled: true,
-      // Use a GIF or static PNG/JPG/WebP.
-      image:
-        "https://picsum.photos/seed/bh-top-ad/1600/160",
+      type: "image", // "image" | "video"
+      mediaUrl: "https://picsum.photos/seed/bh-top-ad/1600/160",
       clickUrl: "https://example.com/campaign/top",
       alt: "顶部广告 Top Banner Ad",
+      width: 1600,
+      height: 160,
+      skipAfter: 5,
     },
     // Bottom banner (home + player page).
     bottomBanner: {
       enabled: false,
-      image:
-        "https://picsum.photos/seed/bh-bottom-ad/1600/160",
+      type: "image",
+      mediaUrl: "https://picsum.photos/seed/bh-bottom-ad/1600/160",
       clickUrl: "https://example.com/campaign/bottom",
       alt: "底部广告 Bottom Banner Ad",
+      width: 1600,
+      height: 160,
+      skipAfter: 5,
     },
     // Floating box ad — small ad pinned to a corner.
     floatingBox: {
       enabled: false,
-      image: "https://picsum.photos/seed/bh-float-ad/300/300",
+      type: "image",
+      mediaUrl: "https://picsum.photos/seed/bh-float-ad/300/300",
       clickUrl: "https://example.com/campaign/float",
       alt: "悬浮广告 Floating Ad",
       position: "bottom-right", // bottom-right | bottom-left | top-right | top-left
       width: 200,
       height: 200,
+      skipAfter: 5,
     },
-    // Pre-roll ad shown on player.html.
+    // Pre-roll ad shown on player.html — image or video takeover.
     //
-    // New rule (per product spec):
+    // Trigger rule (per product spec):
     //   • Phase 1 (first time ever in this browser)
     //       → the ad fires on the (`firstAfterEpisodes` + 1)-th episode
     //         opened. With `firstAfterEpisodes: 5` that's episode #6.
@@ -78,11 +124,13 @@
     // triggers an ad — only crossing to a brand-new series id counts.
     preRoll: {
       enabled: true,
-      video:
+      type: "video", // "image" | "video"
+      mediaUrl:
         "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-      // Fallback image shown when the video fails to load (CDN blocked,
-      // 404, unsupported codec, etc.). Can be a GIF or static image.
-      // Leave empty to fall back to the top-banner creative.
+      // Fallback image shown when a VIDEO creative fails to load (CDN
+      // blocked, 404, unsupported codec, etc.). Ignored for `type:
+      // "image"` creatives. Leave empty to fall back to the top-banner
+      // creative.
       fallbackImage: "https://picsum.photos/seed/bh-preroll-ad/960/540",
       clickUrl: "https://example.com/campaign/preroll",
       // Ad must stay on screen at least this many seconds; after
@@ -97,6 +145,80 @@
     },
   };
 
+  // Live, mutable config. Slots are updated in place (not reassigned)
+  // once /api/ads/config resolves, so any function that reads
+  // `AD_CONFIG.xxx` at call time always sees the freshest values
+  // regardless of fetch timing.
+  const AD_CONFIG = JSON.parse(JSON.stringify(DEFAULT_AD_CONFIG));
+
+  const CONFIG_ENDPOINT = "/api/ads/config";
+
+  /** Merge one slot's server-provided fields over the current config,
+   *  clamping numeric size/time fields to the allowed spec range. */
+  function mergeSlotConfig(slotName, incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    const cur = AD_CONFIG[slotName];
+    if (!cur) return;
+    const spec = AD_SPECS[slotName] || {};
+
+    if (typeof incoming.enabled === "boolean") cur.enabled = incoming.enabled;
+    if (incoming.type === "image" || incoming.type === "video") {
+      cur.type = incoming.type;
+    }
+    if (typeof incoming.mediaUrl === "string") cur.mediaUrl = incoming.mediaUrl;
+    if (typeof incoming.clickUrl === "string") cur.clickUrl = incoming.clickUrl;
+    if (typeof incoming.alt === "string") cur.alt = incoming.alt;
+    if (typeof incoming.label === "string") cur.label = incoming.label;
+    if (typeof incoming.fallbackImage === "string") {
+      cur.fallbackImage = incoming.fallbackImage;
+    }
+    if (typeof incoming.position === "string") cur.position = incoming.position;
+
+    if (spec.width && incoming.width != null) {
+      cur.width = clampNum(incoming.width, cur.width, spec.width);
+    }
+    if (spec.height && incoming.height != null) {
+      cur.height = clampNum(incoming.height, cur.height, spec.height);
+    }
+    if (spec.skipAfter && incoming.skipAfter != null) {
+      cur.skipAfter = clampNum(incoming.skipAfter, cur.skipAfter, spec.skipAfter);
+    }
+
+    if (slotName === "preRoll") {
+      if (incoming.firstAfterEpisodes != null) {
+        cur.firstAfterEpisodes = clampNum(
+          incoming.firstAfterEpisodes,
+          cur.firstAfterEpisodes,
+          [0, 100]
+        );
+      }
+      if (incoming.everySeries != null) {
+        cur.everySeries = clampNum(incoming.everySeries, cur.everySeries, [1, 100]);
+      }
+    }
+  }
+
+  /** Fetch the admin-configured ad settings. Resolves even on failure
+   *  (defaults are already in place) so callers never need a catch. */
+  function loadServerConfig() {
+    return fetch(CONFIG_ENDPOINT, { cache: "no-store" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        const cfg = data && data.config;
+        if (!cfg || typeof cfg !== "object") return;
+        ["topBanner", "bottomBanner", "floatingBox", "preRoll"].forEach(function (
+          slot
+        ) {
+          mergeSlotConfig(slot, cfg[slot]);
+        });
+      })
+      .catch(function () {
+        /* offline / backend down — keep built-in defaults */
+      });
+  }
+
   // Storage keys. Bumping the version suffix wipes any state users
   // might carry from the older per-episode counter rule so they land
   // on the new (series-based) schedule cleanly.
@@ -104,15 +226,7 @@
   const LAST_EP_KEY = "bhv.adLastEpisodeKey";
 
   /**
-   * How long (in seconds) the top/bottom banner and floating-box ads
-   * must stay on screen before the user can tap the "×" close button.
-   * Pre-roll uses its own `AD_CONFIG.preRoll.skipAfter` because it's
-   * a full-screen takeover.
-   */
-  const BANNER_SKIP_AFTER = 5;
-
-  /**
-   * Attach a 5-second countdown onto a banner/floating-box close
+   * Attach a countdown onto a banner/floating-box/pre-roll close
    * button. For the first `seconds` seconds the button shows the
    * remaining time (e.g. "5" → "4" → "3"), is visually locked and
    * ignores clicks. Afterwards it switches to the regular "×" and
@@ -358,6 +472,43 @@
     }
   }
 
+  /** Build the media element (img or video) for a given creative cfg. */
+  function buildMediaEl(cfg, cls, slot) {
+    const isVideo = cfg.type === "video" && cfg.mediaUrl;
+    let el;
+    if (isVideo) {
+      el = document.createElement("video");
+      el.className = cls;
+      el.src = cfg.mediaUrl;
+      el.autoplay = true;
+      el.loop = true;
+      el.muted = true;
+      el.setAttribute("muted", "");
+      el.playsInline = true;
+      el.setAttribute("playsinline", "");
+      el.controls = false;
+      const p = el.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } else {
+      el = createEl("img", cls, {
+        src: cfg.mediaUrl || "",
+        alt: cfg.alt || "ad",
+        loading: "lazy",
+        // Let the browser deprioritize ad creative bytes behind the
+        // video/catalog requests that actually drive the core UX.
+        // Chromium honors this; other engines ignore it harmlessly.
+        fetchpriority: "low",
+      });
+    }
+    el.style.cursor = cfg.clickUrl ? "pointer" : "default";
+    el.addEventListener("click", (e) => {
+      if (isVideo && e.target !== el) return;
+      trackAd(slot, "click");
+      openInNewTab(cfg.clickUrl);
+    });
+    return el;
+  }
+
   /** Build a banner node (top or bottom). */
   function buildBanner(cfg, position) {
     const wrap = createEl(
@@ -365,32 +516,20 @@
       "bhv-ad bhv-ad-banner bhv-ad-banner--" + position,
       { "data-ad-slot": position }
     );
-    const img = createEl("img", "bhv-ad-img", {
-      src: cfg.image,
-      alt: cfg.alt || "ad",
-      loading: "lazy",
-      // Let the browser deprioritize ad creative bytes behind the
-      // video/catalog requests that actually drive the core UX.
-      // Chromium honors this; other engines ignore it harmlessly.
-      fetchpriority: "low",
-    });
-    img.addEventListener("click", () => {
-      trackAd(position, "click");
-      openInNewTab(cfg.clickUrl);
-    });
-    img.style.cursor = cfg.clickUrl ? "pointer" : "default";
+    const media = buildMediaEl(cfg, "bhv-ad-img", position);
+    if (cfg.height) media.style.maxHeight = cfg.height + "px";
 
-    // Close button: locked for `BANNER_SKIP_AFTER` seconds, then clickable.
+    // Close button: locked for `cfg.skipAfter` seconds, then clickable.
     const closeBtn = createEl("button", "bhv-ad-close", {
       type: "button",
       "aria-label": "Tutup Iklan",
     });
-    attachCountdownClose(closeBtn, wrap, BANNER_SKIP_AFTER);
+    attachCountdownClose(closeBtn, wrap, cfg.skipAfter);
 
     const tag = createEl("span", "bhv-ad-tag");
     tag.textContent = "Iklan";
 
-    wrap.appendChild(img);
+    wrap.appendChild(media);
     wrap.appendChild(tag);
     wrap.appendChild(closeBtn);
     return wrap;
@@ -405,31 +544,22 @@
     );
     wrap.style.width = (cfg.width || 200) + "px";
 
-    const img = createEl("img", "bhv-ad-img", {
-      src: cfg.image,
-      alt: cfg.alt || "ad",
-      loading: "lazy",
-      fetchpriority: "low",
-    });
-    img.style.width = "100%";
-    img.style.height = (cfg.height || 200) + "px";
-    img.style.cursor = cfg.clickUrl ? "pointer" : "default";
-    img.addEventListener("click", () => {
-      trackAd("float", "click");
-      openInNewTab(cfg.clickUrl);
-    });
+    const media = buildMediaEl(cfg, "bhv-ad-img", "float");
+    media.style.width = "100%";
+    media.style.height = (cfg.height || 200) + "px";
+    media.style.objectFit = "cover";
 
-    // Close button: locked for `BANNER_SKIP_AFTER` seconds, then clickable.
+    // Close button: locked for `cfg.skipAfter` seconds, then clickable.
     const closeBtn = createEl("button", "bhv-ad-close", {
       type: "button",
       "aria-label": "Tutup Iklan",
     });
-    attachCountdownClose(closeBtn, wrap, BANNER_SKIP_AFTER);
+    attachCountdownClose(closeBtn, wrap, cfg.skipAfter);
 
     const tag = createEl("span", "bhv-ad-tag");
     tag.textContent = "Iklan";
 
-    wrap.appendChild(img);
+    wrap.appendChild(media);
     wrap.appendChild(tag);
     wrap.appendChild(closeBtn);
     return wrap;
@@ -472,13 +602,14 @@
   /* ---------- Pre-roll overlay ---------- */
 
   /**
-   * Show a full-screen pre-roll ad. Resolves (true) when the ad
-   * finishes OR user skips. Resolves (false) if ad is misconfigured.
+   * Show a full-screen pre-roll ad (image or video). Resolves (true)
+   * when the ad finishes OR user skips. Resolves (false) if ad is
+   * misconfigured.
    */
   function playPreRoll() {
     return new Promise((resolve) => {
       const cfg = AD_CONFIG.preRoll;
-      if (!cfg || !cfg.enabled || !cfg.video) {
+      if (!cfg || !cfg.enabled || !cfg.mediaUrl) {
         resolve(false);
         return;
       }
@@ -490,23 +621,33 @@
 
       const inner = createEl("div", "bhv-ad-preroll-inner");
 
-      const video = document.createElement("video");
-      video.className = "bhv-ad-preroll-video";
-      video.src = cfg.video;
-      video.autoplay = true;
-      video.playsInline = true;
-      video.setAttribute("playsinline", "");
-      // Start muted so the browser doesn't block autoplay. The ad still
-      // runs; audio restrictions on autoplay are standard in Chrome/Safari.
-      video.muted = true;
-      video.setAttribute("muted", "");
-      video.loop = true; // keep showing even if the clip is very short
-      video.controls = false;
-      // Click on the ad video → open the campaign URL.
-      video.style.cursor = cfg.clickUrl ? "pointer" : "default";
-      video.addEventListener("click", (e) => {
+      const isVideo = cfg.type === "video";
+      let media;
+
+      if (isVideo) {
+        media = document.createElement("video");
+        media.className = "bhv-ad-preroll-video";
+        media.src = cfg.mediaUrl;
+        media.autoplay = true;
+        media.playsInline = true;
+        media.setAttribute("playsinline", "");
+        // Start muted so the browser doesn't block autoplay. The ad still
+        // runs; audio restrictions on autoplay are standard in Chrome/Safari.
+        media.muted = true;
+        media.setAttribute("muted", "");
+        media.loop = true; // keep showing even if the clip is very short
+        media.controls = false;
+      } else {
+        media = createEl("img", "bhv-ad-preroll-video", {
+          src: cfg.mediaUrl,
+          alt: cfg.label || "Iklan",
+        });
+      }
+      // Click on the ad → open the campaign URL.
+      media.style.cursor = cfg.clickUrl ? "pointer" : "default";
+      media.addEventListener("click", (e) => {
         // Avoid intercepting clicks on explicit controls.
-        if (e.target !== video) return;
+        if (e.target !== media) return;
         trackAd("preroll", "click");
         openInNewTab(cfg.clickUrl);
       });
@@ -539,9 +680,9 @@
       function done() {
         if (finished) return;
         finished = true;
-        try {
-          video.pause();
-        } catch (_) {}
+        if (isVideo) {
+          try { media.pause(); } catch (_) {}
+        }
         overlay.remove();
         resolve(true);
       }
@@ -551,7 +692,7 @@
         if (!skipBtn.disabled) done();
       });
 
-      // If the ad video fails to load (CDN blocked, 404, format
+      // If a VIDEO creative fails to load (CDN blocked, 404, format
       // unsupported, etc.), DON'T auto-close — swap in a fallback
       // image/poster so the viewer still sees the ad for the full
       // `skipAfter` seconds. The close button will still appear on
@@ -562,7 +703,7 @@
         // banner creative as a last resort so the slot isn't blank.
         const fallbackSrc =
           cfg.fallbackImage ||
-          (AD_CONFIG.topBanner && AD_CONFIG.topBanner.image) ||
+          (AD_CONFIG.topBanner && AD_CONFIG.topBanner.mediaUrl) ||
           "";
         if (!fallbackSrc) return;
         const img = createEl("img", "bhv-ad-preroll-video", {
@@ -574,12 +715,14 @@
           trackAd("preroll", "click");
           openInNewTab(cfg.clickUrl);
         });
-        if (video.parentNode) {
-          video.parentNode.replaceChild(img, video);
+        if (media.parentNode) {
+          media.parentNode.replaceChild(img, media);
         }
       }
 
-      video.addEventListener("error", fallbackToImage);
+      if (isVideo) {
+        media.addEventListener("error", fallbackToImage);
+      }
       // Note: we intentionally do NOT bind `ended` to `done()`. With
       // `video.loop = true` the video keeps playing until the user
       // clicks "Tutup Iklan".
@@ -605,7 +748,7 @@
         }, 1000);
       }
 
-      inner.appendChild(video);
+      inner.appendChild(media);
       inner.appendChild(label);
       inner.appendChild(learnBtn);
       inner.appendChild(skipBtn);
@@ -615,11 +758,13 @@
 
       // Some browsers need an explicit play() after mount. If it fails
       // we fall back to a static image but keep the overlay up.
-      const p = video.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          fallbackToImage();
-        });
+      if (isVideo) {
+        const p = media.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {
+            fallbackToImage();
+          });
+        }
       }
     });
   }
@@ -627,7 +772,7 @@
   /* ---------- Boot ---------- */
 
   function boot() {
-    mountStaticAds();
+    loadServerConfig().then(mountStaticAds);
   }
 
   if (document.readyState === "loading") {

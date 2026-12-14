@@ -30,9 +30,11 @@ POST /api/cos/batch_import     — scan a parent prefix, import one series per s
 DELETE /api/library/<id>       — remove a single imported series by id.
 DELETE /api/library?confirm=yes — wipe the entire imported library.
 POST /api/ads/track            — record ad impression / click events.
+GET  /api/ads/config            — current ad config per slot (public; used by ads.js).
 GET  /api/likes                — per-series like counts + whether caller already liked.
 POST /api/likes/toggle         — toggle like for one series (dedup by caller IP).
 POST /api/admin/login          — password-gated login, returns a token.
+POST /api/admin/ads_config      — save ad config (media URL / click link / size+time spec) (token req.).
 GET  /api/admin/overview       — aggregated dashboard payload (token req.).
 GET  /api/admin/cos_config     — current COS config, secret masked (token req.).
 POST /api/admin/cos_config     — save COS config (secret_id/key/region/bucket/…) (token req.).
@@ -64,6 +66,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(ROOT_DIR, "views.json")
 LIBRARY_FILE = os.path.join(ROOT_DIR, "videos.local.json")
 ADS_STATS_FILE = os.path.join(ROOT_DIR, "ads_stats.json")
+ADS_CONFIG_FILE = os.path.join(ROOT_DIR, "ads_config.json")
 VISITS_FILE = os.path.join(ROOT_DIR, "visits.json")
 LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
@@ -109,6 +112,64 @@ AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta")
 AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta")
 AD_EVENTS = ("impression", "click")
 
+# Size / duration spec per ad slot (mirrors AD_SPECS in ads.js). Values
+# submitted from the admin "广告管理" form are clamped into these ranges:
+#   width / height → pixels; skipAfter → seconds the close/skip button
+#   stays locked (i.e. the minimum time the creative must stay visible).
+AD_SPECS = {
+    "topBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
+    "bottomBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
+    "floatingBox": {"width": (80, 600), "height": (80, 600), "skipAfter": (0, 30)},
+    "preRoll": {"skipAfter": (0, 60)},
+}
+
+# Default ad config, used to seed ads_config.json and to fill in any
+# slot/field missing from a saved (possibly older-shaped) file.
+DEFAULT_ADS_CONFIG = {
+    "topBanner": {
+        "enabled": True,
+        "type": "image",
+        "mediaUrl": "https://picsum.photos/seed/bh-top-ad/1600/160",
+        "clickUrl": "https://example.com/campaign/top",
+        "alt": "顶部广告 Top Banner Ad",
+        "width": 1600,
+        "height": 160,
+        "skipAfter": 5,
+    },
+    "bottomBanner": {
+        "enabled": False,
+        "type": "image",
+        "mediaUrl": "https://picsum.photos/seed/bh-bottom-ad/1600/160",
+        "clickUrl": "https://example.com/campaign/bottom",
+        "alt": "底部广告 Bottom Banner Ad",
+        "width": 1600,
+        "height": 160,
+        "skipAfter": 5,
+    },
+    "floatingBox": {
+        "enabled": False,
+        "type": "image",
+        "mediaUrl": "https://picsum.photos/seed/bh-float-ad/300/300",
+        "clickUrl": "https://example.com/campaign/float",
+        "alt": "悬浮广告 Floating Ad",
+        "position": "bottom-right",
+        "width": 200,
+        "height": 200,
+        "skipAfter": 5,
+    },
+    "preRoll": {
+        "enabled": True,
+        "type": "video",
+        "mediaUrl": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+        "fallbackImage": "https://picsum.photos/seed/bh-preroll-ad/960/540",
+        "clickUrl": "https://example.com/campaign/preroll",
+        "skipAfter": 5,
+        "firstAfterEpisodes": 5,
+        "everySeries": 3,
+        "label": "Iklan",
+    },
+}
+
 # Conservative limits to keep imports sane.
 MAX_IMPORT_BYTES = 4 * 1024 * 1024  # 4 MiB JSON body
 MAX_SERIES_PER_IMPORT = 500
@@ -120,6 +181,7 @@ MAX_STR_LEN = 2000
 _data_lock = threading.Lock()
 _library_lock = threading.Lock()
 _ads_lock = threading.Lock()
+_ads_config_lock = threading.Lock()
 _visits_lock = threading.Lock()
 _visits_hourly_lock = threading.Lock()
 _hourly_lock = threading.Lock()
@@ -598,6 +660,139 @@ def _mask_cos_config_for_display(cfg):
         "signed_url_ttl": cfg.get("signed_url_ttl", 604800),
         "cdn_domain": cfg.get("cdn_domain", ""),
     }
+
+
+def _load_ads_config():
+    """
+    Load ads_config.json. Any slot/field missing from the file (first
+    run, or an older-shaped file) is filled in from DEFAULT_ADS_CONFIG
+    so callers always get the full, current shape.
+    """
+    raw = {}
+    if os.path.isfile(ADS_CONFIG_FILE):
+        try:
+            with open(ADS_CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                raw = data
+        except (OSError, ValueError):
+            raw = {}
+
+    merged = {}
+    for slot, defaults in DEFAULT_ADS_CONFIG.items():
+        merged[slot] = dict(defaults)
+        if isinstance(raw.get(slot), dict):
+            merged[slot].update(raw[slot])
+    return merged
+
+
+def _clamp_int(value, fallback, lo, hi):
+    """Coerce `value` to an int clamped to [lo, hi]; `fallback` on bad input."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    if n < lo:
+        n = lo
+    if n > hi:
+        n = hi
+    return n
+
+
+def _validate_ads_slot(slot_name, incoming, existing):
+    """
+    Validate + clean one slot's submitted fields (from the admin '广告
+    管理' form), merged onto the slot's current saved values. Enforces
+    the size / skip-time spec in AD_SPECS.
+
+    Returns the cleaned slot dict, or None if the slot is enabled but
+    missing a mediaUrl (caller turns that into a 400 error).
+    """
+    spec = AD_SPECS.get(slot_name, {})
+    cleaned = dict(existing)
+    if not isinstance(incoming, dict):
+        return cleaned
+
+    if "enabled" in incoming:
+        cleaned["enabled"] = bool(incoming.get("enabled"))
+    ad_type = _clean_str(incoming.get("type"), 16).lower()
+    if ad_type in ("image", "video"):
+        cleaned["type"] = ad_type
+    if "mediaUrl" in incoming:
+        cleaned["mediaUrl"] = _clean_str(incoming.get("mediaUrl"), 2048)
+    if "clickUrl" in incoming:
+        cleaned["clickUrl"] = _clean_str(incoming.get("clickUrl"), 2048)
+    if "alt" in incoming:
+        cleaned["alt"] = _clean_str(incoming.get("alt"), 256)
+    if "label" in incoming:
+        cleaned["label"] = _clean_str(incoming.get("label"), 64)
+    if "fallbackImage" in incoming:
+        cleaned["fallbackImage"] = _clean_str(incoming.get("fallbackImage"), 2048)
+    if "position" in incoming:
+        pos = _clean_str(incoming.get("position"), 32)
+        if pos in ("bottom-right", "bottom-left", "top-right", "top-left"):
+            cleaned["position"] = pos
+
+    if "width" in spec and incoming.get("width") not in (None, ""):
+        lo, hi = spec["width"]
+        cleaned["width"] = _clamp_int(incoming.get("width"), existing.get("width"), lo, hi)
+    if "height" in spec and incoming.get("height") not in (None, ""):
+        lo, hi = spec["height"]
+        cleaned["height"] = _clamp_int(incoming.get("height"), existing.get("height"), lo, hi)
+    if "skipAfter" in spec and incoming.get("skipAfter") not in (None, ""):
+        lo, hi = spec["skipAfter"]
+        cleaned["skipAfter"] = _clamp_int(
+            incoming.get("skipAfter"), existing.get("skipAfter"), lo, hi
+        )
+
+    if slot_name == "preRoll":
+        if incoming.get("firstAfterEpisodes") not in (None, ""):
+            cleaned["firstAfterEpisodes"] = _clamp_int(
+                incoming.get("firstAfterEpisodes"),
+                existing.get("firstAfterEpisodes"),
+                0,
+                100,
+            )
+        if incoming.get("everySeries") not in (None, ""):
+            cleaned["everySeries"] = _clamp_int(
+                incoming.get("everySeries"), existing.get("everySeries"), 1, 100
+            )
+
+    if cleaned.get("enabled") and not cleaned.get("mediaUrl"):
+        return None
+
+    return cleaned
+
+
+def _save_ads_config(payload):
+    """
+    Validate + persist ads_config.json from the admin '广告管理' form.
+    `payload` is a dict keyed by slot name (topBanner/bottomBanner/
+    floatingBox/preRoll); any slot omitted keeps its current value.
+
+    Returns (cleaned_config_dict, error_message_or_None).
+    """
+    if not isinstance(payload, dict):
+        return None, "expected JSON object"
+
+    with _ads_config_lock:
+        existing = _load_ads_config()
+        cleaned = {}
+        for slot in DEFAULT_ADS_CONFIG:
+            result = _validate_ads_slot(slot, payload.get(slot), existing[slot])
+            if result is None:
+                return None, "启用「%s」时必须填写素材地址 mediaUrl" % slot
+            cleaned[slot] = result
+
+        tmp_path = ADS_CONFIG_FILE + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(cleaned, f, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(tmp_path, ADS_CONFIG_FILE)
+        except OSError as e:
+            return None, "写入 ads_config.json 失败: %s" % e
+
+    return cleaned, None
 
 
 def _get_cos_client():
@@ -2321,6 +2516,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, {"series": match})
             return
+        if path == "/api/ads/config":
+            return self._handle_ads_config_get()
         if path == "/api/admin/overview":
             return self._handle_admin_overview()
         if path == "/api/admin/cos_config":
@@ -2357,6 +2554,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return self._handle_ads_track()
         if path == "/api/admin/login":
             return self._handle_admin_login()
+        if path == "/api/admin/ads_config":
+            return self._handle_admin_ads_config_post()
         if path == "/api/admin/cos_config":
             return self._handle_admin_cos_config_post()
         if path == "/api/cos/preview":
@@ -2757,6 +2956,35 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             HTTPStatus.OK,
             {"ok": True, "slot": slot, "stats": updated},
         )
+
+    # ---- /api/ads/config GET ----------------------------------------------
+    def _handle_ads_config_get(self):
+        """
+        Public endpoint: returns the current ad config (media URL,
+        click-through link, size/skip-time spec) per slot so ads.js can
+        render top/bottom banner, floating box and pre-roll ads without
+        needing an admin session.
+        """
+        with _ads_config_lock:
+            cfg = _load_ads_config()
+        self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg})
+
+    # ---- /api/admin/ads_config POST ----------------------------------------
+    def _handle_admin_ads_config_post(self):
+        """Save the ad config submitted from the admin '广告管理' form."""
+        ok, err = self._auth_admin()
+        if not ok:
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+        payload, err = self._read_json_body(16384)
+        if err:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, err)
+            return
+        cleaned, verr = _save_ads_config(payload)
+        if verr:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, verr)
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "config": cleaned})
 
     # ---- /api/admin/login POST -------------------------------------------
     def _handle_admin_login(self):

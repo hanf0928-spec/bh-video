@@ -60,6 +60,7 @@
   const tabs = document.querySelectorAll(".admin-tab");
   const tabOverview = document.getElementById("tab-overview");
   const tabLibrary = document.getElementById("tab-library");
+  const tabAds = document.getElementById("tab-ads");
 
   const uploadModeBtns = document.querySelectorAll(".upload-mode-btn");
   const uploadFormPane = document.getElementById("uploadForm");
@@ -126,6 +127,36 @@
   const cosCfgSaveBtn = document.getElementById("cosCfgSaveBtn");
   const cosCfgReloadBtn = document.getElementById("cosCfgReloadBtn");
   const cosCfgStatus = document.getElementById("cosCfgStatus");
+
+  // ---- Ads config panel (广告管理) ----
+  // One <...> element set per slot; field keys line up 1:1 with the
+  // JSON shape server.py's /api/ads/config returns (see AD_FIELD_IDS).
+  const AD_FIELD_IDS = {
+    topBanner: {
+      enabled: "adTopEnabled", type: "adTopType", mediaUrl: "adTopMediaUrl",
+      clickUrl: "adTopClickUrl", width: "adTopWidth", height: "adTopHeight",
+      skipAfter: "adTopSkipAfter", alt: "adTopAlt",
+    },
+    bottomBanner: {
+      enabled: "adBottomEnabled", type: "adBottomType", mediaUrl: "adBottomMediaUrl",
+      clickUrl: "adBottomClickUrl", width: "adBottomWidth", height: "adBottomHeight",
+      skipAfter: "adBottomSkipAfter", alt: "adBottomAlt",
+    },
+    floatingBox: {
+      enabled: "adFloatEnabled", type: "adFloatType", mediaUrl: "adFloatMediaUrl",
+      clickUrl: "adFloatClickUrl", position: "adFloatPosition", width: "adFloatWidth",
+      height: "adFloatHeight", skipAfter: "adFloatSkipAfter", alt: "adFloatAlt",
+    },
+    preRoll: {
+      enabled: "adPrerollEnabled", type: "adPrerollType", mediaUrl: "adPrerollMediaUrl",
+      fallbackImage: "adPrerollFallbackImage", clickUrl: "adPrerollClickUrl",
+      skipAfter: "adPrerollSkipAfter", firstAfterEpisodes: "adPrerollFirstAfterEpisodes",
+      everySeries: "adPrerollEverySeries", label: "adPrerollLabel",
+    },
+  };
+  const adsCfgSaveBtn = document.getElementById("adsCfgSaveBtn");
+  const adsCfgReloadBtn = document.getElementById("adsCfgReloadBtn");
+  const adsCfgStatus = document.getElementById("adsCfgStatus");
 
   /* ---------- Token helpers ---------- */
   function getToken() {
@@ -229,9 +260,13 @@
     });
     tabOverview.hidden = name !== "overview";
     tabLibrary.hidden = name !== "library";
+    if (tabAds) tabAds.hidden = name !== "ads";
     if (name === "library") {
       loadLibrary();
       loadCosConfig();
+    }
+    if (name === "ads") {
+      loadAdsConfig();
     }
   }
   tabs.forEach(function (t) {
@@ -918,6 +953,122 @@
 
   if (cosCfgReloadBtn) {
     cosCfgReloadBtn.addEventListener("click", loadCosConfig);
+  }
+
+  /* ---------- Ads config (广告管理) ---------- */
+
+  /** Fill the form fields for one slot from its saved config object. */
+  function fillAdSlotForm(slotName, cfg) {
+    const ids = AD_FIELD_IDS[slotName];
+    if (!ids || !cfg) return;
+    Object.keys(ids).forEach(function (field) {
+      const el = document.getElementById(ids[field]);
+      if (!el) return;
+      const val = cfg[field];
+      if (el.type === "checkbox") {
+        el.checked = !!val;
+      } else {
+        el.value = val == null ? "" : val;
+      }
+    });
+  }
+
+  /** Read one slot's form fields back into a plain config object. */
+  function readAdSlotForm(slotName) {
+    const ids = AD_FIELD_IDS[slotName];
+    const out = {};
+    if (!ids) return out;
+    Object.keys(ids).forEach(function (field) {
+      const el = document.getElementById(ids[field]);
+      if (!el) return;
+      if (el.type === "checkbox") {
+        out[field] = el.checked;
+      } else if (el.type === "number") {
+        out[field] = el.value === "" ? null : Number(el.value);
+      } else {
+        out[field] = el.value;
+      }
+    });
+    return out;
+  }
+
+  function loadAdsConfig() {
+    if (!adsCfgSaveBtn) return;
+    adsCfgStatus.textContent = "加载中…";
+    adsCfgStatus.className = "upload-status";
+    fetch("/api/ads/config")
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        const cfg = (data && data.config) || null;
+        if (!cfg) {
+          adsCfgStatus.textContent = "加载失败";
+          adsCfgStatus.className = "upload-status err";
+          return;
+        }
+        Object.keys(AD_FIELD_IDS).forEach(function (slot) {
+          fillAdSlotForm(slot, cfg[slot]);
+        });
+        adsCfgStatus.textContent = "";
+      })
+      .catch(function () {
+        adsCfgStatus.textContent = "加载失败";
+        adsCfgStatus.className = "upload-status err";
+      });
+  }
+
+  if (adsCfgSaveBtn) {
+    adsCfgSaveBtn.addEventListener("click", function () {
+      adsCfgStatus.textContent = "";
+      adsCfgStatus.className = "upload-status";
+      const body = {};
+      Object.keys(AD_FIELD_IDS).forEach(function (slot) {
+        body[slot] = readAdSlotForm(slot);
+      });
+      adsCfgSaveBtn.disabled = true;
+      fetch("/api/admin/ads_config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + getToken(),
+        },
+        body: JSON.stringify(body),
+      })
+        .then(function (r) {
+          if (r.status === 401) {
+            showLogin();
+            throw new Error("登录已过期");
+          }
+          return r.json().then(function (d) {
+            return { ok: r.ok, d: d };
+          });
+        })
+        .then(function (res) {
+          adsCfgSaveBtn.disabled = false;
+          if (!res.ok || !res.d || !res.d.ok) {
+            adsCfgStatus.textContent =
+              "保存失败：" + ((res.d && res.d.error) || "未知错误");
+            adsCfgStatus.className = "upload-status err";
+            return;
+          }
+          Object.keys(AD_FIELD_IDS).forEach(function (slot) {
+            fillAdSlotForm(slot, res.d.config[slot]);
+          });
+          adsCfgStatus.textContent = "保存成功";
+          adsCfgStatus.className = "upload-status ok";
+        })
+        .catch(function (err) {
+          adsCfgSaveBtn.disabled = false;
+          if (err && err.message === "登录已过期") return;
+          adsCfgStatus.textContent = "请求异常：" + (err && err.message);
+          adsCfgStatus.className = "upload-status err";
+        });
+    });
+  }
+
+  if (adsCfgReloadBtn) {
+    adsCfgReloadBtn.addEventListener("click", loadAdsConfig);
   }
 
   /* ---------- Trend chart controls ---------- */
