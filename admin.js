@@ -129,20 +129,33 @@
   const cosCfgStatus = document.getElementById("cosCfgStatus");
 
   // ---- Ads config panel (广告管理) ----
-  // One <...> element set per slot; field keys line up 1:1 with the
-  // JSON shape server.py's /api/ads/config returns (see AD_FIELD_IDS).
+  // Slot-level fields (NOT the pool — see AD_POOL_FIELDS below). Keys
+  // line up 1:1 with server.py's /api/ads/config slot dicts, minus
+  // the `pool` array.
   const AD_FIELD_IDS = {
     topBanner: {
-      enabled: "adTopEnabled", type: "adTopType", mediaUrl: "adTopMediaUrl",
-      clickUrl: "adTopClickUrl", width: "adTopWidth", height: "adTopHeight",
-      skipAfter: "adTopSkipAfter", alt: "adTopAlt",
+      enabled: "adTopEnabled", width: "adTopWidth", height: "adTopHeight",
+      skipAfter: "adTopSkipAfter",
     },
     preRoll: {
-      enabled: "adPrerollEnabled", type: "adPrerollType", mediaUrl: "adPrerollMediaUrl",
-      fallbackImage: "adPrerollFallbackImage", clickUrl: "adPrerollClickUrl",
-      skipAfter: "adPrerollSkipAfter", firstAfterEpisodes: "adPrerollFirstAfterEpisodes",
+      enabled: "adPrerollEnabled", skipAfter: "adPrerollSkipAfter",
+      firstAfterEpisodes: "adPrerollFirstAfterEpisodes",
       everySeries: "adPrerollEverySeries", label: "adPrerollLabel",
     },
+  };
+  // Fields each POOL ITEM carries, keyed to the <template>'s data-f
+  // attributes (see admin.html #adPoolItemTopTpl / #adPoolItemPrerollTpl).
+  const AD_POOL_FIELDS = {
+    topBanner: ["type", "mediaUrl", "clickUrl", "alt"],
+    preRoll: ["type", "mediaUrl", "clickUrl", "fallbackImage"],
+  };
+  const AD_POOL_TEMPLATE_IDS = {
+    topBanner: "adPoolItemTopTpl",
+    preRoll: "adPoolItemPrerollTpl",
+  };
+  const AD_POOL_LIST_IDS = {
+    topBanner: "adTopPoolList",
+    preRoll: "adPrerollPoolList",
   };
   const adsCfgSaveBtn = document.getElementById("adsCfgSaveBtn");
   const adsCfgReloadBtn = document.getElementById("adsCfgReloadBtn");
@@ -947,7 +960,7 @@
 
   /* ---------- Ads config (广告管理) ---------- */
 
-  /** Fill the form fields for one slot from its saved config object. */
+  /** Fill the slot-level form fields (NOT the pool) from saved config. */
   function fillAdSlotForm(slotName, cfg) {
     const ids = AD_FIELD_IDS[slotName];
     if (!ids || !cfg) return;
@@ -963,7 +976,8 @@
     });
   }
 
-  /** Read one slot's form fields back into a plain config object. */
+  /** Read one slot's slot-level form fields back into a plain object
+   *  (the pool is handled separately — see collectAdPool). */
   function readAdSlotForm(slotName) {
     const ids = AD_FIELD_IDS[slotName];
     const out = {};
@@ -982,6 +996,65 @@
     return out;
   }
 
+  /** Append one pool-item row (cloned from the slot's <template>) to
+   *  its list container, optionally pre-filled from `item`. */
+  function addAdPoolItem(slotName, item) {
+    const tplId = AD_POOL_TEMPLATE_IDS[slotName];
+    const listId = AD_POOL_LIST_IDS[slotName];
+    const tpl = document.getElementById(tplId);
+    const list = document.getElementById(listId);
+    if (!tpl || !list) return;
+    const frag = tpl.content.cloneNode(true);
+    const row = frag.querySelector("[data-ad-item]");
+    if (item && item.id) row.dataset.adId = item.id;
+    (AD_POOL_FIELDS[slotName] || []).forEach(function (field) {
+      const el = row.querySelector('[data-f="' + field + '"]');
+      if (!el) return;
+      const val = item ? item[field] : null;
+      el.value = val == null ? "" : val;
+    });
+    const delBtn = row.querySelector("[data-del-ad-item]");
+    if (delBtn) {
+      delBtn.addEventListener("click", function () {
+        row.remove();
+      });
+    }
+    list.appendChild(row);
+  }
+
+  /** Clear + repopulate one slot's pool list from a saved pool array. */
+  function renderAdPoolList(slotName, pool) {
+    const listId = AD_POOL_LIST_IDS[slotName];
+    const list = document.getElementById(listId);
+    if (!list) return;
+    list.innerHTML = "";
+    (pool || []).forEach(function (item) {
+      addAdPoolItem(slotName, item);
+    });
+  }
+
+  /** Read one slot's pool rows back into an array of plain objects
+   *  (carrying along each row's stored `id` so edits round-trip). */
+  function collectAdPool(slotName) {
+    const listId = AD_POOL_LIST_IDS[slotName];
+    const list = document.getElementById(listId);
+    if (!list) return [];
+    return Array.from(list.querySelectorAll("[data-ad-item]")).map(function (row) {
+      const out = { id: row.dataset.adId || "" };
+      (AD_POOL_FIELDS[slotName] || []).forEach(function (field) {
+        const el = row.querySelector('[data-f="' + field + '"]');
+        out[field] = el ? el.value : "";
+      });
+      return out;
+    });
+  }
+
+  document.querySelectorAll("[data-add-ad-item]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      addAdPoolItem(btn.getAttribute("data-add-ad-item"), null);
+    });
+  });
+
   function loadAdsConfig() {
     if (!adsCfgSaveBtn) return;
     adsCfgStatus.textContent = "加载中…";
@@ -999,6 +1072,7 @@
         }
         Object.keys(AD_FIELD_IDS).forEach(function (slot) {
           fillAdSlotForm(slot, cfg[slot]);
+          renderAdPoolList(slot, cfg[slot] && cfg[slot].pool);
         });
         adsCfgStatus.textContent = "";
       })
@@ -1015,6 +1089,7 @@
       const body = {};
       Object.keys(AD_FIELD_IDS).forEach(function (slot) {
         body[slot] = readAdSlotForm(slot);
+        body[slot].pool = collectAdPool(slot);
       });
       adsCfgSaveBtn.disabled = true;
       fetch("/api/admin/ads_config", {
@@ -1044,6 +1119,7 @@
           }
           Object.keys(AD_FIELD_IDS).forEach(function (slot) {
             fillAdSlotForm(slot, res.d.config[slot]);
+            renderAdPoolList(slot, res.d.config[slot] && res.d.config[slot].pool);
           });
           adsCfgStatus.textContent = "保存成功";
           adsCfgStatus.className = "upload-status ok";

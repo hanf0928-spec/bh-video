@@ -30,11 +30,12 @@ POST /api/cos/batch_import     — scan a parent prefix, import one series per s
 DELETE /api/library/<id>       — remove a single imported series by id.
 DELETE /api/library?confirm=yes — wipe the entire imported library.
 POST /api/ads/track            — record ad impression / click events.
-GET  /api/ads/config            — current ad config per slot (public; used by ads.js).
+GET  /api/ads/config            — current ad config + pools per slot (public; used by ads.js).
+GET  /api/ads/preroll/pick      — pick one pre-roll creative from the pool (public; balanced rotation).
 GET  /api/likes                — per-series like counts + whether caller already liked.
 POST /api/likes/toggle         — toggle like for one series (dedup by caller IP).
 POST /api/admin/login          — password-gated login, returns a token.
-POST /api/admin/ads_config      — save ad config (media URL / click link / size+time spec) (token req.).
+POST /api/admin/ads_config      — save ad config/pools (media URL / click link / size+time spec) (token req.).
 GET  /api/admin/overview       — aggregated dashboard payload (token req.).
 GET  /api/admin/cos_config     — current COS config, secret masked (token req.).
 POST /api/admin/cos_config     — save COS config (secret_id/key/region/bucket/…) (token req.).
@@ -54,6 +55,7 @@ import gzip
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import sys
@@ -67,6 +69,7 @@ DATA_FILE = os.path.join(ROOT_DIR, "views.json")
 LIBRARY_FILE = os.path.join(ROOT_DIR, "videos.local.json")
 ADS_STATS_FILE = os.path.join(ROOT_DIR, "ads_stats.json")
 ADS_CONFIG_FILE = os.path.join(ROOT_DIR, "ads_config.json")
+ADS_PREROLL_ROTATION_FILE = os.path.join(ROOT_DIR, "ads_preroll_rotation.json")
 VISITS_FILE = os.path.join(ROOT_DIR, "visits.json")
 LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
@@ -116,38 +119,69 @@ AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta")
 AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta")
 AD_EVENTS = ("impression", "click")
 
-# Size / duration spec per ad slot (mirrors AD_SPECS in ads.js). Values
-# submitted from the admin "广告管理" form are clamped into these ranges:
-#   width / height → pixels; skipAfter → seconds the close/skip button
-#   stays locked (i.e. the minimum time the creative must stay visible).
+# Size / duration spec per ad slot (mirrors AD_SPECS in ads.js). These
+# apply to the SLOT (not individual pool items). Values submitted from
+# the admin "广告管理" form are clamped into these ranges: width/height
+# → pixels; skipAfter → seconds the close/skip button stays locked
+# (i.e. the minimum time a creative must stay visible before the
+# viewer can dismiss it).
 AD_SPECS = {
     "topBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
     "preRoll": {"skipAfter": (0, 60)},
 }
 
+# Max creatives an admin may stuff into one slot's ad pool.
+MAX_AD_POOL_ITEMS = 20
+
 # Default ad config, used to seed ads_config.json and to fill in any
 # slot/field missing from a saved (possibly older-shaped) file.
+#
+# Each slot is now an AD POOL: `pool` is a list of creatives, each with
+# its own `id` (stable string, auto-assigned by the server if omitted),
+# `type` ("image" | "video"), `mediaUrl`, `clickUrl`, and a slot-specific
+# extra field (`alt` for topBanner, `fallbackImage` for preRoll).
+# Slot-level fields (enabled/width/height/skipAfter/label/…) apply to
+# every creative in that slot's pool.
+#
+# Rotation behaviour (see ads.js / _pick_preroll_ad below):
+#   topBanner → client-side round robin: an image shows for a fixed
+#               10s then advances; a video shows until it finishes
+#               playing then advances.
+#   preRoll   → server-side shuffled-bag rotation (GET
+#               /api/ads/preroll/pick) so that within any single day
+#               every creative in the pool is shown the same number
+#               of times, give or take one.
 DEFAULT_ADS_CONFIG = {
     "topBanner": {
         "enabled": True,
-        "type": "image",
-        "mediaUrl": "https://picsum.photos/seed/bh-top-ad/1600/160",
-        "clickUrl": "https://example.com/campaign/top",
-        "alt": "顶部广告 Top Banner Ad",
         "width": 1600,
         "height": 160,
         "skipAfter": 5,
+        "pool": [
+            {
+                "id": "top-default-1",
+                "type": "image",
+                "mediaUrl": "https://picsum.photos/seed/bh-top-ad/1600/160",
+                "clickUrl": "https://example.com/campaign/top",
+                "alt": "顶部广告 Top Banner Ad",
+            },
+        ],
     },
     "preRoll": {
         "enabled": True,
-        "type": "video",
-        "mediaUrl": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-        "fallbackImage": "https://picsum.photos/seed/bh-preroll-ad/960/540",
-        "clickUrl": "https://example.com/campaign/preroll",
         "skipAfter": 5,
         "firstAfterEpisodes": 5,
         "everySeries": 3,
         "label": "Iklan",
+        "pool": [
+            {
+                "id": "preroll-default-1",
+                "type": "video",
+                "mediaUrl": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+                "clickUrl": "https://example.com/campaign/preroll",
+                "fallbackImage": "https://picsum.photos/seed/bh-preroll-ad/960/540",
+            },
+        ],
     },
 }
 
@@ -163,6 +197,7 @@ _data_lock = threading.Lock()
 _library_lock = threading.Lock()
 _ads_lock = threading.Lock()
 _ads_config_lock = threading.Lock()
+_preroll_rotation_lock = threading.Lock()
 _visits_lock = threading.Lock()
 _visits_hourly_lock = threading.Lock()
 _hourly_lock = threading.Lock()
@@ -647,7 +682,9 @@ def _load_ads_config():
     """
     Load ads_config.json. Any slot/field missing from the file (first
     run, or an older-shaped file) is filled in from DEFAULT_ADS_CONFIG
-    so callers always get the full, current shape.
+    so callers always get the full, current shape — including a
+    non-empty `pool` list (falls back to the default pool if the saved
+    file has none).
     """
     raw = {}
     if os.path.isfile(ADS_CONFIG_FILE):
@@ -661,9 +698,18 @@ def _load_ads_config():
 
     merged = {}
     for slot, defaults in DEFAULT_ADS_CONFIG.items():
-        merged[slot] = dict(defaults)
-        if isinstance(raw.get(slot), dict):
-            merged[slot].update(raw[slot])
+        slot_defaults = {k: v for k, v in defaults.items() if k != "pool"}
+        merged_slot = dict(slot_defaults)
+        raw_slot = raw.get(slot) if isinstance(raw.get(slot), dict) else {}
+        for k in slot_defaults:
+            if k in raw_slot:
+                merged_slot[k] = raw_slot[k]
+        raw_pool = raw_slot.get("pool")
+        if isinstance(raw_pool, list) and raw_pool:
+            merged_slot["pool"] = raw_pool
+        else:
+            merged_slot["pool"] = [dict(item) for item in defaults.get("pool", [])]
+        merged[slot] = merged_slot
     return merged
 
 
@@ -680,35 +726,67 @@ def _clamp_int(value, fallback, lo, hi):
     return n
 
 
+def _gen_ad_id(prefix=""):
+    return (prefix + "-" if prefix else "") + secrets.token_hex(4)
+
+
+def _validate_ad_pool_item(slot_name, raw, seen_ids):
+    """
+    Validate + clean one pool creative submitted from the admin '广告
+    管理' form. Drops (returns None for) items missing a mediaUrl —
+    the admin UI shouldn't normally submit those, but a stray blank
+    row should be silently dropped rather than blocking the whole save.
+
+    Assigns a fresh unique id when the submitted id is missing or
+    collides with one already accepted in this same save.
+    """
+    if not isinstance(raw, dict):
+        return None
+    media_url = _clean_str(raw.get("mediaUrl"), 2048)
+    if not media_url:
+        return None
+
+    ad_type = _clean_str(raw.get("type"), 16).lower()
+    if ad_type not in ("image", "video"):
+        ad_type = "video" if slot_name == "preRoll" else "image"
+
+    item_id = _clean_str(raw.get("id"), 64)
+    if not item_id or item_id in seen_ids:
+        item_id = _gen_ad_id(slot_name[:4])
+        while item_id in seen_ids:
+            item_id = _gen_ad_id(slot_name[:4])
+    seen_ids.add(item_id)
+
+    cleaned = {
+        "id": item_id,
+        "type": ad_type,
+        "mediaUrl": media_url,
+        "clickUrl": _clean_str(raw.get("clickUrl"), 2048),
+    }
+    if slot_name == "topBanner":
+        cleaned["alt"] = _clean_str(raw.get("alt"), 256)
+    if slot_name == "preRoll":
+        cleaned["fallbackImage"] = _clean_str(raw.get("fallbackImage"), 2048)
+    return cleaned
+
+
 def _validate_ads_slot(slot_name, incoming, existing):
     """
     Validate + clean one slot's submitted fields (from the admin '广告
     管理' form), merged onto the slot's current saved values. Enforces
-    the size / skip-time spec in AD_SPECS.
+    the size / skip-time spec in AD_SPECS, and validates the pool
+    (list of creatives) via `_validate_ad_pool_item`.
 
     Returns the cleaned slot dict, or None if the slot is enabled but
-    missing a mediaUrl (caller turns that into a 400 error).
+    ends up with an empty pool (caller turns that into a 400 error).
     """
     spec = AD_SPECS.get(slot_name, {})
-    cleaned = dict(existing)
+    cleaned = {k: v for k, v in existing.items() if k != "pool"}
     if not isinstance(incoming, dict):
-        return cleaned
+        incoming = {}
 
     if "enabled" in incoming:
         cleaned["enabled"] = bool(incoming.get("enabled"))
-    ad_type = _clean_str(incoming.get("type"), 16).lower()
-    if ad_type in ("image", "video"):
-        cleaned["type"] = ad_type
-    if "mediaUrl" in incoming:
-        cleaned["mediaUrl"] = _clean_str(incoming.get("mediaUrl"), 2048)
-    if "clickUrl" in incoming:
-        cleaned["clickUrl"] = _clean_str(incoming.get("clickUrl"), 2048)
-    if "alt" in incoming:
-        cleaned["alt"] = _clean_str(incoming.get("alt"), 256)
-    if "label" in incoming:
-        cleaned["label"] = _clean_str(incoming.get("label"), 64)
-    if "fallbackImage" in incoming:
-        cleaned["fallbackImage"] = _clean_str(incoming.get("fallbackImage"), 2048)
 
     if "width" in spec and incoming.get("width") not in (None, ""):
         lo, hi = spec["width"]
@@ -723,6 +801,8 @@ def _validate_ads_slot(slot_name, incoming, existing):
         )
 
     if slot_name == "preRoll":
+        if "label" in incoming:
+            cleaned["label"] = _clean_str(incoming.get("label"), 64)
         if incoming.get("firstAfterEpisodes") not in (None, ""):
             cleaned["firstAfterEpisodes"] = _clamp_int(
                 incoming.get("firstAfterEpisodes"),
@@ -735,7 +815,19 @@ def _validate_ads_slot(slot_name, incoming, existing):
                 incoming.get("everySeries"), existing.get("everySeries"), 1, 100
             )
 
-    if cleaned.get("enabled") and not cleaned.get("mediaUrl"):
+    if "pool" in incoming and isinstance(incoming.get("pool"), list):
+        cleaned_pool = []
+        seen_ids = set()
+        for raw_item in incoming["pool"][:MAX_AD_POOL_ITEMS]:
+            item = _validate_ad_pool_item(slot_name, raw_item, seen_ids)
+            if item is not None:
+                cleaned_pool.append(item)
+    else:
+        # Pool key omitted entirely → keep whatever was already saved.
+        cleaned_pool = existing.get("pool") or []
+    cleaned["pool"] = cleaned_pool
+
+    if cleaned.get("enabled") and not cleaned_pool:
         return None
 
     return cleaned
@@ -758,7 +850,7 @@ def _save_ads_config(payload):
         for slot in DEFAULT_ADS_CONFIG:
             result = _validate_ads_slot(slot, payload.get(slot), existing[slot])
             if result is None:
-                return None, "启用「%s」时必须填写素材地址 mediaUrl" % slot
+                return None, "启用「%s」时广告池不能为空，请至少添加一个素材" % slot
             cleaned[slot] = result
 
         tmp_path = ADS_CONFIG_FILE + ".tmp"
@@ -770,6 +862,67 @@ def _save_ads_config(payload):
             return None, "写入 ads_config.json 失败: %s" % e
 
     return cleaned, None
+
+
+def _load_preroll_rotation():
+    if not os.path.isfile(ADS_PREROLL_ROTATION_FILE):
+        return {}
+    try:
+        with open(ADS_PREROLL_ROTATION_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_preroll_rotation(data):
+    tmp_path = ADS_PREROLL_ROTATION_FILE + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(tmp_path, ADS_PREROLL_ROTATION_FILE)
+    except OSError:
+        pass  # best-effort; a lost rotation tick just reshuffles sooner
+
+
+def _pick_preroll_ad(pool):
+    """
+    Choose ONE creative from the pre-roll `pool` via a shuffled-bag
+    rotation: every id in the pool is dealt out exactly once (in random
+    order) before any id repeats, so within a single calendar day
+    (UTC+8, see `_today_str`) every creative's impression count differs
+    from every other creative's by at most 1 — "random" ad-to-ad, but
+    evenly distributed lap over lap.
+
+    State persists in ads_preroll_rotation.json and resets whenever the
+    day rolls over OR the pool's set of ids changes (admin added /
+    removed / regenerated a creative since the last pick) — in the
+    latter case we just start a fresh bag rather than try to carry
+    forward partial counts for ids that may no longer be comparable.
+
+    Returns the chosen pool item dict, or None if the pool is empty.
+    """
+    ids = [item["id"] for item in pool if isinstance(item, dict) and item.get("id")]
+    if not ids:
+        return None
+    by_id = {item["id"]: item for item in pool}
+
+    today = _today_str()
+    with _preroll_rotation_lock:
+        state = _load_preroll_rotation()
+        same_day = state.get("day") == today
+        same_ids = set((state.get("counts") or {}).keys()) == set(ids)
+        if not same_day or not same_ids:
+            state = {"day": today, "bag": [], "counts": {i: 0 for i in ids}}
+        if not state.get("bag"):
+            bag = list(ids)
+            random.shuffle(bag)
+            state["bag"] = bag
+        chosen_id = state["bag"].pop()
+        state["counts"][chosen_id] = state["counts"].get(chosen_id, 0) + 1
+        _save_preroll_rotation(state)
+
+    return by_id.get(chosen_id)
 
 
 def _get_cos_client():
@@ -2495,6 +2648,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/ads/config":
             return self._handle_ads_config_get()
+        if path == "/api/ads/preroll/pick":
+            return self._handle_ads_preroll_pick()
         if path == "/api/admin/overview":
             return self._handle_admin_overview()
         if path == "/api/admin/cos_config":
@@ -2937,14 +3092,42 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
     # ---- /api/ads/config GET ----------------------------------------------
     def _handle_ads_config_get(self):
         """
-        Public endpoint: returns the current ad config (media URL,
-        click-through link, size/skip-time spec) per slot so ads.js can
-        render the top banner and pre-roll ads without needing an
-        admin session.
+        Public endpoint: returns the current ad config (slot settings +
+        the full creative pool) per slot so ads.js can render the top
+        banner rotation and pre-roll ads without needing an admin
+        session. (The actual pre-roll creative shown is picked via
+        /api/ads/preroll/pick, which enforces the balanced-rotation
+        rule — this endpoint just exposes the raw pool/settings.)
         """
         with _ads_config_lock:
             cfg = _load_ads_config()
         self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg})
+
+    # ---- /api/ads/preroll/pick GET -----------------------------------------
+    def _handle_ads_preroll_pick(self):
+        """
+        Public endpoint: picks ONE creative from the pre-roll ad pool
+        using a shuffled-bag rotation (see `_pick_preroll_ad`) so that
+        within a single day every creative is shown roughly the same
+        number of times (counts differ by at most 1), while still
+        looking "random" ad to ad. Called by ads.js right before
+        showing a pre-roll overlay.
+        """
+        with _ads_config_lock:
+            cfg = _load_ads_config()
+        preroll_cfg = cfg.get("preRoll") or {}
+        pool = preroll_cfg.get("pool") or []
+        if not preroll_cfg.get("enabled") or not pool:
+            self._send_json(HTTPStatus.OK, {"ok": True, "ad": None})
+            return
+        chosen = _pick_preroll_ad(pool)
+        if not chosen:
+            self._send_json(HTTPStatus.OK, {"ok": True, "ad": None})
+            return
+        ad = dict(chosen)
+        ad["label"] = preroll_cfg.get("label", "Iklan")
+        ad["skipAfter"] = preroll_cfg.get("skipAfter", 5)
+        self._send_json(HTTPStatus.OK, {"ok": True, "ad": ad})
 
     # ---- /api/admin/ads_config POST ----------------------------------------
     def _handle_admin_ads_config_post(self):
@@ -2953,7 +3136,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         if not ok:
             self._send_error_json(HTTPStatus.UNAUTHORIZED, err)
             return
-        payload, err = self._read_json_body(16384)
+        payload, err = self._read_json_body(131072)
         if err:
             self._send_error_json(HTTPStatus.BAD_REQUEST, err)
             return

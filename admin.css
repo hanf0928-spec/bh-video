@@ -695,6 +695,48 @@
   font-size: 12px;
 }
 
+/* ---- Ad pool editor (广告管理 tab) ---- */
+.ad-pool-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 18px 0 10px;
+}
+
+.ad-pool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ad-pool-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--bg-elev);
+}
+
+.ad-pool-item .form-grid {
+  margin-bottom: 8px;
+}
+
+.ad-pool-del {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ad-pool-del:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* ---- File drop ---- */
 .upload-drop {
   display: flex;

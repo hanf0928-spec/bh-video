@@ -6,7 +6,7 @@
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css?v=20261045" />
-  <link rel="stylesheet" href="admin.css?v=20261220" />
+  <link rel="stylesheet" href="admin.css?v=20261221" />
 </head>
 <body class="admin-page">
   <!-- ========== Login screen ========== -->
@@ -404,33 +404,18 @@
     <!-- ===== Tab: ads (广告管理) ===== -->
     <main id="tab-ads" class="admin-main admin-tab-panel" hidden>
       <p class="admin-muted upload-hint">
-        每个广告位可选择「图片」或「视频」素材。尺寸 / 关闭倒计时会按规范自动限制在允许范围内；视频素材会自动静音循环播放（类似 GIF）。保存后前台 ads.js 会实时拉取最新配置。
+        每个广告位维护一个「广告池」，可添加多条图片/视频素材。顶部广告栏按顺序轮播：图片展示 10 秒后切下一条，视频播放完毕后切下一条；插播广告每次随机抽取素材池中的一条展示，服务端会自动均衡每日各素材的展示次数（相差不超过 1 次）。尺寸 / 关闭倒计时按规范自动限制范围。保存后前台 ads.js 会实时拉取最新配置。
       </p>
 
       <!-- Top banner -->
       <section class="admin-card">
         <div class="admin-card-head">
           <h2>🖼️ 顶部广告栏 (Top Banner)</h2>
-          <span class="admin-muted">规范：宽 320–1920px · 高 60–300px · 关闭倒计时 0–30s</span>
+          <span class="admin-muted">规范：宽 320–1920px · 高 60–300px · 关闭倒计时 0–30s · 图片轮播 10s/条</span>
         </div>
         <div class="form-grid">
           <label class="admin-check">
             <input id="adTopEnabled" type="checkbox" /> 启用
-          </label>
-          <label class="form-field">
-            <span>素材类型</span>
-            <select id="adTopType">
-              <option value="image">图片</option>
-              <option value="video">视频</option>
-            </select>
-          </label>
-          <label class="form-field form-field-wide">
-            <span>素材地址 (mediaUrl) *</span>
-            <input id="adTopMediaUrl" type="text" placeholder="https://.../banner.jpg 或 .mp4" />
-          </label>
-          <label class="form-field form-field-wide">
-            <span>跳转链接 (clickUrl)</span>
-            <input id="adTopClickUrl" type="text" placeholder="https://..." />
           </label>
           <label class="form-field">
             <span>宽度 px (320–1920)</span>
@@ -444,41 +429,23 @@
             <span>关闭倒计时 秒 (0–30)</span>
             <input id="adTopSkipAfter" type="number" min="0" max="30" />
           </label>
-          <label class="form-field">
-            <span>alt 文案</span>
-            <input id="adTopAlt" type="text" placeholder="顶部广告" />
-          </label>
         </div>
+        <div class="ad-pool-head">
+          <span>广告池（轮播顺序 = 列表顺序）</span>
+          <button type="button" class="btn-secondary btn-sm" data-add-ad-item="topBanner">＋ 添加素材</button>
+        </div>
+        <div class="ad-pool-list" id="adTopPoolList"></div>
       </section>
 
       <!-- Pre-roll -->
       <section class="admin-card">
         <div class="admin-card-head">
           <h2>🎬 插播广告 (Pre-roll)</h2>
-          <span class="admin-muted">规范：全屏展示 · 关闭倒计时 0–60s</span>
+          <span class="admin-muted">规范：全屏展示 · 关闭倒计时 0–60s · 每次随机播放一条，每日展示次数均衡</span>
         </div>
         <div class="form-grid">
           <label class="admin-check">
             <input id="adPrerollEnabled" type="checkbox" /> 启用
-          </label>
-          <label class="form-field">
-            <span>素材类型</span>
-            <select id="adPrerollType">
-              <option value="video">视频</option>
-              <option value="image">图片</option>
-            </select>
-          </label>
-          <label class="form-field form-field-wide">
-            <span>素材地址 (mediaUrl) *</span>
-            <input id="adPrerollMediaUrl" type="text" placeholder="https://.../preroll.mp4 或 .jpg" />
-          </label>
-          <label class="form-field form-field-wide">
-            <span>视频加载失败时的兜底图片 (仅视频类型)</span>
-            <input id="adPrerollFallbackImage" type="text" placeholder="https://.../fallback.jpg" />
-          </label>
-          <label class="form-field form-field-wide">
-            <span>跳转链接 (clickUrl)</span>
-            <input id="adPrerollClickUrl" type="text" placeholder="https://..." />
           </label>
           <label class="form-field">
             <span>关闭倒计时 秒 (0–60)</span>
@@ -497,6 +464,11 @@
             <input id="adPrerollLabel" type="text" placeholder="Iklan" />
           </label>
         </div>
+        <div class="ad-pool-head">
+          <span>广告池（每次随机播放一条，均衡展示）</span>
+          <button type="button" class="btn-secondary btn-sm" data-add-ad-item="preRoll">＋ 添加素材</button>
+        </div>
+        <div class="ad-pool-list" id="adPrerollPoolList"></div>
       </section>
 
       <div class="upload-submit-row">
@@ -560,7 +532,63 @@
     </div>
   </template>
 
+  <!-- Template: one 顶部广告栏 pool item (cloned by JS) -->
+  <template id="adPoolItemTopTpl">
+    <div class="ad-pool-item" data-ad-item>
+      <div class="form-grid">
+        <label class="form-field">
+          <span>类型</span>
+          <select data-f="type">
+            <option value="image">图片</option>
+            <option value="video">视频</option>
+          </select>
+        </label>
+        <label class="form-field form-field-wide">
+          <span>素材地址 (mediaUrl) *</span>
+          <input type="text" data-f="mediaUrl" placeholder="https://.../banner.jpg 或 .mp4" />
+        </label>
+        <label class="form-field form-field-wide">
+          <span>跳转链接 (clickUrl)</span>
+          <input type="text" data-f="clickUrl" placeholder="https://..." />
+        </label>
+        <label class="form-field">
+          <span>alt 文案</span>
+          <input type="text" data-f="alt" placeholder="顶部广告" />
+        </label>
+      </div>
+      <button type="button" class="ad-pool-del" data-del-ad-item>✕ 删除此素材</button>
+    </div>
+  </template>
+
+  <!-- Template: one 插播广告 pool item (cloned by JS) -->
+  <template id="adPoolItemPrerollTpl">
+    <div class="ad-pool-item" data-ad-item>
+      <div class="form-grid">
+        <label class="form-field">
+          <span>类型</span>
+          <select data-f="type">
+            <option value="video">视频</option>
+            <option value="image">图片</option>
+          </select>
+        </label>
+        <label class="form-field form-field-wide">
+          <span>素材地址 (mediaUrl) *</span>
+          <input type="text" data-f="mediaUrl" placeholder="https://.../preroll.mp4 或 .jpg" />
+        </label>
+        <label class="form-field form-field-wide">
+          <span>跳转链接 (clickUrl)</span>
+          <input type="text" data-f="clickUrl" placeholder="https://..." />
+        </label>
+        <label class="form-field form-field-wide">
+          <span>视频加载失败时的兜底图片 (仅视频类型)</span>
+          <input type="text" data-f="fallbackImage" placeholder="https://.../fallback.jpg" />
+        </label>
+      </div>
+      <button type="button" class="ad-pool-del" data-del-ad-item>✕ 删除此素材</button>
+    </div>
+  </template>
+
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261221"></script>
+  <script src="admin.js?v=20261222"></script>
 </body>
 </html>
