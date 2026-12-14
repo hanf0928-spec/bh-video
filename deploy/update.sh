@@ -26,6 +26,7 @@ RUNTIME_FILES=(
     hourly.json
     videos.local.json
     cos_config.json
+    ads_config.json
 )
 
 # The service account is NOT portable: Debian/Ubuntu use www-data, while

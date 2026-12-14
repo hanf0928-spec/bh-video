@@ -48,6 +48,7 @@ if [ "$SOURCE_ROOT" != "$PROJECT_DIR" ]; then
         --exclude 'hourly.json' \
         --exclude 'likes.json' \
         --exclude 'cos_config.json' \
+        --exclude 'ads_config.json' \
         --exclude 'server.log' \
         "$SOURCE_ROOT/" "$PROJECT_DIR/"
 fi
