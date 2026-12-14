@@ -67,6 +67,53 @@
     return window.VIDEOS || [];
   }
 
+  // Feed order for THIS page load: series ids, shuffled once after the
+  // catalog arrives. Every home-page request gets a fresh order, but the
+  // order stays fixed while the page is open — renderFeed() also runs on
+  // language switches, and re-shuffling there would yank the card the
+  // user is looking at.
+  let feedOrder = null;
+
+  /** Unbiased Fisher–Yates shuffle (in place). */
+  function shuffleInPlace(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  /**
+   * Series in display order. Built from feedOrder so it is stable across
+   * re-renders; any series that showed up after the shuffle (e.g. merged
+   * in later) is appended rather than dropped.
+   */
+  function getFeedList() {
+    const list = getSeriesList();
+    // Only lock the order once there is something to order: a render
+    // that happens before the catalog loads must not freeze an empty
+    // order, or every series would then be appended unshuffled.
+    if (!feedOrder || !feedOrder.length) {
+      feedOrder = shuffleInPlace(list.map((s) => s.id));
+    }
+    const byId = new Map(list.map((s) => [s.id, s]));
+    const ordered = [];
+    feedOrder.forEach((id) => {
+      const s = byId.get(id);
+      if (s) {
+        ordered.push(s);
+        byId.delete(id);
+      }
+    });
+    byId.forEach((s) => {
+      feedOrder.push(s.id);
+      ordered.push(s);
+    });
+    return ordered;
+  }
+
   /* ---------- API ---------- */
 
   function fetchLibrary() {
@@ -422,7 +469,7 @@
 
   /** Build the whole feed from the current series list. */
   function renderFeed() {
-    const list = getSeriesList();
+    const list = getFeedList();
     if (!list.length) {
       feedEl.innerHTML = "";
       emptyEl.hidden = false;
