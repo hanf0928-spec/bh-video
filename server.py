@@ -104,10 +104,14 @@ ADMIN_TOKEN_TTL = 60 * 60 * 8  # 8 hours
 # Slot names /api/ads/track will ACCEPT. Kept as the full historical set
 # so a browser still running an older cached ads.js (which posts
 # bottom/float) gets a normal 200 instead of a 400 spam in its console.
+# The bottom-banner and floating-box ad FEATURES have been removed
+# entirely (no config, no rendering) — these two names are retained
+# here ONLY as a compat shim for stale cached clients, see
+# AD_ACTIVE_SLOTS below for what's actually live.
 AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta")
 # Slots that are actually LIVE on the site (ads.js currently renders only
 # these). Only active slots are counted and reported on the dashboard —
-# bottom/float were disabled, so their rows are dropped instead of
+# bottom/float were retired, so their rows are dropped instead of
 # lingering in the table with stale numbers forever.
 AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta")
 AD_EVENTS = ("impression", "click")
@@ -118,8 +122,6 @@ AD_EVENTS = ("impression", "click")
 #   stays locked (i.e. the minimum time the creative must stay visible).
 AD_SPECS = {
     "topBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
-    "bottomBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
-    "floatingBox": {"width": (80, 600), "height": (80, 600), "skipAfter": (0, 30)},
     "preRoll": {"skipAfter": (0, 60)},
 }
 
@@ -134,27 +136,6 @@ DEFAULT_ADS_CONFIG = {
         "alt": "顶部广告 Top Banner Ad",
         "width": 1600,
         "height": 160,
-        "skipAfter": 5,
-    },
-    "bottomBanner": {
-        "enabled": False,
-        "type": "image",
-        "mediaUrl": "https://picsum.photos/seed/bh-bottom-ad/1600/160",
-        "clickUrl": "https://example.com/campaign/bottom",
-        "alt": "底部广告 Bottom Banner Ad",
-        "width": 1600,
-        "height": 160,
-        "skipAfter": 5,
-    },
-    "floatingBox": {
-        "enabled": False,
-        "type": "image",
-        "mediaUrl": "https://picsum.photos/seed/bh-float-ad/300/300",
-        "clickUrl": "https://example.com/campaign/float",
-        "alt": "悬浮广告 Floating Ad",
-        "position": "bottom-right",
-        "width": 200,
-        "height": 200,
         "skipAfter": 5,
     },
     "preRoll": {
@@ -728,10 +709,6 @@ def _validate_ads_slot(slot_name, incoming, existing):
         cleaned["label"] = _clean_str(incoming.get("label"), 64)
     if "fallbackImage" in incoming:
         cleaned["fallbackImage"] = _clean_str(incoming.get("fallbackImage"), 2048)
-    if "position" in incoming:
-        pos = _clean_str(incoming.get("position"), 32)
-        if pos in ("bottom-right", "bottom-left", "top-right", "top-left"):
-            cleaned["position"] = pos
 
     if "width" in spec and incoming.get("width") not in (None, ""):
         lo, hi = spec["width"]
@@ -767,8 +744,8 @@ def _validate_ads_slot(slot_name, incoming, existing):
 def _save_ads_config(payload):
     """
     Validate + persist ads_config.json from the admin '广告管理' form.
-    `payload` is a dict keyed by slot name (topBanner/bottomBanner/
-    floatingBox/preRoll); any slot omitted keeps its current value.
+    `payload` is a dict keyed by slot name (topBanner/preRoll); any
+    slot omitted keeps its current value.
 
     Returns (cleaned_config_dict, error_message_or_None).
     """
@@ -2962,8 +2939,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         """
         Public endpoint: returns the current ad config (media URL,
         click-through link, size/skip-time spec) per slot so ads.js can
-        render top/bottom banner, floating box and pre-roll ads without
-        needing an admin session.
+        render the top banner and pre-roll ads without needing an
+        admin session.
         """
         with _ads_config_lock:
             cfg = _load_ads_config()

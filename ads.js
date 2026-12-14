@@ -1,12 +1,10 @@
 /* =========================================================
    BH Video — Ads module
    ---------------------------------------------------------
-   Four kinds of ads are supported:
-     1) Top banner ad      → image/video at the top of the page
-     2) Bottom banner ad   → image/video at the bottom of the page
-     3) Floating box ad    → fixed small image/video in a corner
-     4) Pre-roll ad        → full-screen image/video that plays
-                              BEFORE the main video.
+   Two kinds of ads are supported:
+     1) Top banner ad  → image/video at the top of the page
+     2) Pre-roll ad    → full-screen image/video that plays
+                          BEFORE the main video.
 
   Each slot can be configured as EITHER an image or a video creative
   (`type: "image" | "video"`). Video creatives autoplay muted + loop
@@ -39,7 +37,7 @@
   (see AD_SPECS). The admin dashboard clamps submitted values to these
   ranges server-side; the front-end additionally clamps whatever it
   receives so a stale/odd config file can never produce a broken
-  layout (e.g. a 0×0 floating box).
+  layout.
 
   State is persisted in localStorage under `bhv.adState.v2` as a
   small JSON blob (see `readState()` for its shape). Bumping the
@@ -53,8 +51,6 @@
   /** ----- Size / duration spec (mirrors server.py AD_SPECS) ----- */
   const AD_SPECS = {
     topBanner: { width: [320, 1920], height: [60, 300], skipAfter: [0, 30] },
-    bottomBanner: { width: [320, 1920], height: [60, 300], skipAfter: [0, 30] },
-    floatingBox: { width: [80, 600], height: [80, 600], skipAfter: [0, 30] },
     preRoll: { skipAfter: [0, 60] },
   };
 
@@ -82,29 +78,6 @@
       alt: "顶部广告 Top Banner Ad",
       width: 1600,
       height: 160,
-      skipAfter: 5,
-    },
-    // Bottom banner (home + player page).
-    bottomBanner: {
-      enabled: false,
-      type: "image",
-      mediaUrl: "https://picsum.photos/seed/bh-bottom-ad/1600/160",
-      clickUrl: "https://example.com/campaign/bottom",
-      alt: "底部广告 Bottom Banner Ad",
-      width: 1600,
-      height: 160,
-      skipAfter: 5,
-    },
-    // Floating box ad — small ad pinned to a corner.
-    floatingBox: {
-      enabled: false,
-      type: "image",
-      mediaUrl: "https://picsum.photos/seed/bh-float-ad/300/300",
-      clickUrl: "https://example.com/campaign/float",
-      alt: "悬浮广告 Floating Ad",
-      position: "bottom-right", // bottom-right | bottom-left | top-right | top-left
-      width: 200,
-      height: 200,
       skipAfter: 5,
     },
     // Pre-roll ad shown on player.html — image or video takeover.
@@ -172,7 +145,6 @@
     if (typeof incoming.fallbackImage === "string") {
       cur.fallbackImage = incoming.fallbackImage;
     }
-    if (typeof incoming.position === "string") cur.position = incoming.position;
 
     if (spec.width && incoming.width != null) {
       cur.width = clampNum(incoming.width, cur.width, spec.width);
@@ -208,9 +180,7 @@
       .then(function (data) {
         const cfg = data && data.config;
         if (!cfg || typeof cfg !== "object") return;
-        ["topBanner", "bottomBanner", "floatingBox", "preRoll"].forEach(function (
-          slot
-        ) {
+        ["topBanner", "preRoll"].forEach(function (slot) {
           mergeSlotConfig(slot, cfg[slot]);
         });
       })
@@ -226,11 +196,11 @@
   const LAST_EP_KEY = "bhv.adLastEpisodeKey";
 
   /**
-   * Attach a countdown onto a banner/floating-box/pre-roll close
-   * button. For the first `seconds` seconds the button shows the
-   * remaining time (e.g. "5" → "4" → "3"), is visually locked and
-   * ignores clicks. Afterwards it switches to the regular "×" and
-   * becomes clickable; tapping it removes `wrap` from the DOM.
+   * Attach a countdown onto a banner/pre-roll close button. For the
+   * first `seconds` seconds the button shows the remaining time
+   * (e.g. "5" → "4" → "3"), is visually locked and ignores clicks.
+   * Afterwards it switches to the regular "×" and becomes clickable;
+   * tapping it removes `wrap` from the DOM.
    */
   function attachCountdownClose(btn, wrap, seconds) {
     const total = Math.max(0, Number(seconds) || 0);
@@ -441,7 +411,7 @@
   /**
    * Fire-and-forget telemetry — reports an ad impression / click to
    * the backend so the admin dashboard can aggregate CTRs.
-   * Known slots: top | bottom | float | preroll | preroll_cta.
+   * Known slots: top | preroll | preroll_cta.
    */
   function trackAd(slot, event) {
     if (!slot || !event) return;
@@ -509,7 +479,7 @@
     return el;
   }
 
-  /** Build a banner node (top or bottom). */
+  /** Build the top banner node. */
   function buildBanner(cfg, position) {
     const wrap = createEl(
       "div",
@@ -535,37 +505,7 @@
     return wrap;
   }
 
-  /** Build the floating corner ad. */
-  function buildFloatingBox(cfg) {
-    const wrap = createEl(
-      "div",
-      "bhv-ad bhv-ad-float bhv-ad-float--" + (cfg.position || "bottom-right"),
-      { "data-ad-slot": "float" }
-    );
-    wrap.style.width = (cfg.width || 200) + "px";
-
-    const media = buildMediaEl(cfg, "bhv-ad-img", "float");
-    media.style.width = "100%";
-    media.style.height = (cfg.height || 200) + "px";
-    media.style.objectFit = "cover";
-
-    // Close button: locked for `cfg.skipAfter` seconds, then clickable.
-    const closeBtn = createEl("button", "bhv-ad-close", {
-      type: "button",
-      "aria-label": "Tutup Iklan",
-    });
-    attachCountdownClose(closeBtn, wrap, cfg.skipAfter);
-
-    const tag = createEl("span", "bhv-ad-tag");
-    tag.textContent = "Iklan";
-
-    wrap.appendChild(media);
-    wrap.appendChild(tag);
-    wrap.appendChild(closeBtn);
-    return wrap;
-  }
-
-  /** Attach banners + floating box into the DOM. */
+  /** Attach the top banner into the DOM. */
   function mountStaticAds() {
     const body = document.body;
     if (!body) return;
@@ -577,25 +517,6 @@
       // away naturally.
       body.insertBefore(top, body.firstChild);
       trackAd("top", "impression");
-    }
-
-    if (AD_CONFIG.bottomBanner.enabled) {
-      const bottom = buildBanner(AD_CONFIG.bottomBanner, "bottom");
-      // Insert just before the footer so it visually belongs to the
-      // bottom of the content area.
-      const footer = document.querySelector(".site-footer");
-      if (footer && footer.parentNode) {
-        footer.parentNode.insertBefore(bottom, footer);
-      } else {
-        body.appendChild(bottom);
-      }
-      trackAd("bottom", "impression");
-    }
-
-    if (AD_CONFIG.floatingBox.enabled) {
-      const float = buildFloatingBox(AD_CONFIG.floatingBox);
-      body.appendChild(float);
-      trackAd("float", "impression");
     }
   }
 

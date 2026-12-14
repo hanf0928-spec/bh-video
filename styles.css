@@ -1096,7 +1096,7 @@ button {
 }
 
 /* =========================================================
-   Ads (top banner, bottom banner, floating box, pre-roll)
+   Ads (top banner, pre-roll)
    ========================================================= */
 
 .bhv-ad {
@@ -1129,11 +1129,7 @@ button {
   padding-top: 12px;
 }
 
-.bhv-ad-banner--bottom {
-  margin-bottom: 24px;
-}
-
-/* "广告" tag badge on banners/floating ads */
+/* "广告" tag badge on banners */
 .bhv-ad-tag {
   position: absolute;
   top: 20px;
@@ -1148,7 +1144,7 @@ button {
   pointer-events: none;
 }
 
-/* Close button on banners/floating ads */
+/* Close button on banners */
 .bhv-ad-close {
   position: absolute;
   top: 18px;
@@ -1170,65 +1166,6 @@ button {
 .bhv-ad-close:hover {
   background: var(--accent);
   transform: scale(1.1);
-}
-
-/* ---- Floating box ad ---- */
-.bhv-ad-float {
-  position: fixed;
-  z-index: 90;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  animation: bhv-ad-pop 320ms ease;
-}
-
-.bhv-ad-float .bhv-ad-img {
-  display: block;
-  width: 100%;
-  object-fit: cover;
-}
-
-.bhv-ad-float .bhv-ad-tag {
-  top: 8px;
-  left: 8px;
-}
-
-.bhv-ad-float .bhv-ad-close {
-  top: 6px;
-  right: 6px;
-  width: 22px;
-  height: 22px;
-  font-size: 16px;
-}
-
-.bhv-ad-float--bottom-right {
-  right: 20px;
-  bottom: 20px;
-}
-.bhv-ad-float--bottom-left {
-  left: 20px;
-  bottom: 20px;
-}
-.bhv-ad-float--top-right {
-  right: 20px;
-  top: 80px;
-}
-.bhv-ad-float--top-left {
-  left: 20px;
-  top: 80px;
-}
-
-@keyframes bhv-ad-pop {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 /* ---- Pre-roll overlay ---- */
@@ -1341,12 +1278,6 @@ button {
   .bhv-ad-close {
     right: 24px;
     top: 16px;
-  }
-  .bhv-ad-float {
-    width: 140px !important;
-  }
-  .bhv-ad-float .bhv-ad-img {
-    height: 140px !important;
   }
 }
 
@@ -1970,9 +1901,6 @@ body.feed-page .bhv-ad-banner {
 body.feed-page .bhv-ad-banner--top {
   top: 60px;                     /* just under the floating logo bar */
 }
-body.feed-page .bhv-ad-banner--bottom {
-  bottom: 10px;
-}
 body.feed-page .bhv-ad-banner .bhv-ad-img {
   max-height: 72px;
   border-radius: 10px;
@@ -2178,9 +2106,6 @@ body.player-feed-page .bhv-ad-banner {
 }
 body.player-feed-page .bhv-ad-banner--top {
   top: 60px;
-}
-body.player-feed-page .bhv-ad-banner--bottom {
-  bottom: 76px;                  /* above native controls */
 }
 body.player-feed-page .bhv-ad-banner .bhv-ad-img {
   max-height: 72px;

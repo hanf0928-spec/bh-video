@@ -137,16 +137,6 @@
       clickUrl: "adTopClickUrl", width: "adTopWidth", height: "adTopHeight",
       skipAfter: "adTopSkipAfter", alt: "adTopAlt",
     },
-    bottomBanner: {
-      enabled: "adBottomEnabled", type: "adBottomType", mediaUrl: "adBottomMediaUrl",
-      clickUrl: "adBottomClickUrl", width: "adBottomWidth", height: "adBottomHeight",
-      skipAfter: "adBottomSkipAfter", alt: "adBottomAlt",
-    },
-    floatingBox: {
-      enabled: "adFloatEnabled", type: "adFloatType", mediaUrl: "adFloatMediaUrl",
-      clickUrl: "adFloatClickUrl", position: "adFloatPosition", width: "adFloatWidth",
-      height: "adFloatHeight", skipAfter: "adFloatSkipAfter", alt: "adFloatAlt",
-    },
     preRoll: {
       enabled: "adPrerollEnabled", type: "adPrerollType", mediaUrl: "adPrerollMediaUrl",
       fallbackImage: "adPrerollFallbackImage", clickUrl: "adPrerollClickUrl",

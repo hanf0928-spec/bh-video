@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=20261037" />
+  <link rel="stylesheet" href="styles.css?v=20261044" />
   <link rel="stylesheet" href="admin.css?v=20261220" />
 </head>
 <body class="admin-page">
@@ -451,103 +451,6 @@
         </div>
       </section>
 
-      <!-- Bottom banner -->
-      <section class="admin-card">
-        <div class="admin-card-head">
-          <h2>🖼️ 底部广告栏 (Bottom Banner)</h2>
-          <span class="admin-muted">规范：宽 320–1920px · 高 60–300px · 关闭倒计时 0–30s</span>
-        </div>
-        <div class="form-grid">
-          <label class="admin-check">
-            <input id="adBottomEnabled" type="checkbox" /> 启用
-          </label>
-          <label class="form-field">
-            <span>素材类型</span>
-            <select id="adBottomType">
-              <option value="image">图片</option>
-              <option value="video">视频</option>
-            </select>
-          </label>
-          <label class="form-field form-field-wide">
-            <span>素材地址 (mediaUrl) *</span>
-            <input id="adBottomMediaUrl" type="text" placeholder="https://.../banner.jpg 或 .mp4" />
-          </label>
-          <label class="form-field form-field-wide">
-            <span>跳转链接 (clickUrl)</span>
-            <input id="adBottomClickUrl" type="text" placeholder="https://..." />
-          </label>
-          <label class="form-field">
-            <span>宽度 px (320–1920)</span>
-            <input id="adBottomWidth" type="number" min="320" max="1920" />
-          </label>
-          <label class="form-field">
-            <span>高度 px (60–300)</span>
-            <input id="adBottomHeight" type="number" min="60" max="300" />
-          </label>
-          <label class="form-field">
-            <span>关闭倒计时 秒 (0–30)</span>
-            <input id="adBottomSkipAfter" type="number" min="0" max="30" />
-          </label>
-          <label class="form-field">
-            <span>alt 文案</span>
-            <input id="adBottomAlt" type="text" placeholder="底部广告" />
-          </label>
-        </div>
-      </section>
-
-      <!-- Floating box -->
-      <section class="admin-card">
-        <div class="admin-card-head">
-          <h2>🖼️ 悬浮广告 (Floating Box)</h2>
-          <span class="admin-muted">规范：宽/高 80–600px · 关闭倒计时 0–30s</span>
-        </div>
-        <div class="form-grid">
-          <label class="admin-check">
-            <input id="adFloatEnabled" type="checkbox" /> 启用
-          </label>
-          <label class="form-field">
-            <span>素材类型</span>
-            <select id="adFloatType">
-              <option value="image">图片</option>
-              <option value="video">视频</option>
-            </select>
-          </label>
-          <label class="form-field form-field-wide">
-            <span>素材地址 (mediaUrl) *</span>
-            <input id="adFloatMediaUrl" type="text" placeholder="https://.../float.jpg 或 .mp4" />
-          </label>
-          <label class="form-field form-field-wide">
-            <span>跳转链接 (clickUrl)</span>
-            <input id="adFloatClickUrl" type="text" placeholder="https://..." />
-          </label>
-          <label class="form-field">
-            <span>位置</span>
-            <select id="adFloatPosition">
-              <option value="bottom-right">右下角</option>
-              <option value="bottom-left">左下角</option>
-              <option value="top-right">右上角</option>
-              <option value="top-left">左上角</option>
-            </select>
-          </label>
-          <label class="form-field">
-            <span>宽度 px (80–600)</span>
-            <input id="adFloatWidth" type="number" min="80" max="600" />
-          </label>
-          <label class="form-field">
-            <span>高度 px (80–600)</span>
-            <input id="adFloatHeight" type="number" min="80" max="600" />
-          </label>
-          <label class="form-field">
-            <span>关闭倒计时 秒 (0–30)</span>
-            <input id="adFloatSkipAfter" type="number" min="0" max="30" />
-          </label>
-          <label class="form-field">
-            <span>alt 文案</span>
-            <input id="adFloatAlt" type="text" placeholder="悬浮广告" />
-          </label>
-        </div>
-      </section>
-
       <!-- Pre-roll -->
       <section class="admin-card">
         <div class="admin-card-head">
@@ -658,6 +561,6 @@
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261220"></script>
+  <script src="admin.js?v=20261221"></script>
 </body>
 </html>
