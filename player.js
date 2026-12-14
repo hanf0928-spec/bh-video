@@ -410,6 +410,18 @@
             t("series.epCount", { n: epCount })
           )}</span>
         </button>
+
+        <button class="feed-side-btn feed-fullscreen" type="button" aria-label="${escapeAttr(
+          t("player.fullscreen")
+        )}">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none"
+               stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path class="fs-icon-expand" d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path>
+            <path class="fs-icon-collapse" d="M9 3v3a2 2 0 0 1-2 2H4M15 3v3a2 2 0 0 0 2 2h3M9 21v-3a2 2 0 0 0-2-2H4M15 21v-3a2 2 0 0 1 2-2h3"></path>
+          </svg>
+          <span class="feed-side-label">${escapeHtml(t("player.fullscreen"))}</span>
+        </button>
       </div>
 
       <!-- Bottom info: episode indicator, title, tags, description. -->
@@ -506,6 +518,88 @@
     document.body.classList.toggle("feed-ui-hidden");
   }
 
+  /* ---------- Fullscreen toggle ----------
+     Requests native fullscreen on the whole episode card (not just the
+     <video>) so the like/share/episode-picker rail and the info panel
+     stay visible/usable while fullscreen. Vendor-prefixed fallbacks
+     cover older Safari/Firefox; iOS Safari (which does not support
+     Fullscreen API on arbitrary elements) falls back to the video's
+     own native fullscreen takeover via `webkitEnterFullscreen`. */
+  function getFullscreenElement() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      null
+    );
+  }
+
+  function requestFullscreen(el) {
+    const fn =
+      el.requestFullscreen ||
+      el.webkitRequestFullscreen ||
+      el.mozRequestFullScreen ||
+      el.msRequestFullscreen;
+    if (!fn) return false;
+    try {
+      const p = fn.call(el);
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+    return true;
+  }
+
+  function exitFullscreen() {
+    const fn =
+      document.exitFullscreen ||
+      document.webkitExitFullscreen ||
+      document.mozCancelFullScreen ||
+      document.msExitFullscreen;
+    if (!fn) return;
+    try {
+      const p = fn.call(document);
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+  }
+
+  function toggleFullscreen(item, video) {
+    if (getFullscreenElement()) {
+      exitFullscreen();
+      return;
+    }
+    const ok = requestFullscreen(item);
+    if (!ok && video && typeof video.webkitEnterFullscreen === "function") {
+      // iOS Safari: only the <video> element itself supports a native
+      // fullscreen takeover; our custom rail/info overlay is hidden
+      // while it's active, but playback + the system's own controls
+      // still work normally.
+      try { video.webkitEnterFullscreen(); } catch (_) {}
+    }
+  }
+
+  /** Reflect the current fullscreen state onto every fullscreen button
+   *  (icon swap + aria-label); only the card that's actually fullscreen
+   *  shows the "exit" state. */
+  function updateFullscreenButtons() {
+    const activeEl = getFullscreenElement();
+    document.querySelectorAll(".feed-fullscreen").forEach((btn) => {
+      const item = btn.closest(".feed-item");
+      const isFs = !!activeEl && item === activeEl;
+      btn.classList.toggle("is-fullscreen", isFs);
+      const label = isFs ? t("player.exitFullscreen") : t("player.fullscreen");
+      btn.setAttribute("aria-label", label);
+      const labelEl = btn.querySelector(".feed-side-label");
+      if (labelEl) labelEl.textContent = label;
+    });
+  }
+
+  [
+    "fullscreenchange",
+    "webkitfullscreenchange",
+    "mozfullscreenchange",
+    "MSFullscreenChange",
+  ].forEach((evt) => document.addEventListener(evt, updateFullscreenButtons));
+
   /* ---------- Per-card behaviour ---------- */
 
   function bindCard(item) {
@@ -518,6 +612,7 @@
     const tapCatcher = item.querySelector(".feed-tap-catcher");
     const playBtn = item.querySelector(".feed-playpause");
     const likeBtn = item.querySelector(".feed-like");
+    const fullscreenBtn = item.querySelector(".feed-fullscreen");
     const shareBtn = item.querySelector(".feed-share");
     const epPicker = item.querySelector(".feed-ep-picker");
 
@@ -615,6 +710,14 @@
       e.stopPropagation();
       openEpisodePicker(series, epNum);
     });
+
+    // Fullscreen toggle.
+    if (fullscreenBtn) {
+      fullscreenBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleFullscreen(item, video);
+      });
+    }
   }
 
   function showCardError(item, message) {

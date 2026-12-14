@@ -74,6 +74,8 @@
       "player.upNext": "Selanjutnya",
       "player.episodes": "Daftar Episode",
       "player.unsupported": "Browser Anda tidak mendukung tag video.",
+      "player.fullscreen": "Layar Penuh",
+      "player.exitFullscreen": "Keluar Layar Penuh",
 
       // Import dialog
       "import.button": "Impor",
@@ -169,6 +171,8 @@
       "player.upNext": "Up Next",
       "player.episodes": "Episodes",
       "player.unsupported": "Your browser does not support the video tag.",
+      "player.fullscreen": "Fullscreen",
+      "player.exitFullscreen": "Exit Fullscreen",
 
       "import.button": "Import",
       "import.title": "Import Series from Excel",

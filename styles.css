@@ -1690,6 +1690,19 @@ body.feed-page .feed-tap-catcher {
   text-align: center;
 }
 
+/* ---- Fullscreen button ----
+   Two <path>s share one <svg>; only one is shown at a time depending
+   on whether THIS card is the one currently in native fullscreen. */
+.feed-fullscreen .fs-icon-collapse {
+  display: none;
+}
+.feed-fullscreen.is-fullscreen .fs-icon-expand {
+  display: none;
+}
+.feed-fullscreen.is-fullscreen .fs-icon-collapse {
+  display: block;
+}
+
 /* ---- Bottom info block ---- */
 .feed-info {
   position: absolute;
