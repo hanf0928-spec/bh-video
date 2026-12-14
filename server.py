@@ -78,7 +78,7 @@ EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 # frontend that expects a newer build than the backend reports shows a
 # warning instead of silently rendering numbers under the wrong
 # assumptions (that is how "day 10 vs hour 39" got past QA twice).
-API_BUILD = "2026-12-11-reconcile"
+API_BUILD = "2026-12-14-week-window"
 
 # The admin "视频播放次数排行" table is a leaderboard, not a full dump.
 # Only this many top-played episodes are sent to the browser; the KPI
@@ -1763,6 +1763,7 @@ def _uv_windows():
             m = 12
             y -= 1
 
+    days_7 = [_day(i) for i in range(6, -1, -1)]
     days_30 = [_day(i) for i in range(29, -1, -1)]
     hours_24 = [_hour(i) for i in range(23, -1, -1)]
 
@@ -1773,15 +1774,17 @@ def _uv_windows():
         "today": _uv(days=[_day(0)]),
         "hour": _uv(hours=[_hour(0)]),
         "last_24h": _uv(hours=hours_24),
+        "last_7d": _uv(days=days_7),
         "last_30d": _uv(days=days_30),
         # Month / year windows use day buckets: they are the source of
         # truth for "who visited", while hour buckets only roll back 30
         # days and would undercount a long window.
         "this_month": _uv(days=_days_in({month_key})),
         "last_12mo": _uv(days=_days_in(months_12)),
-        # Aliases matching the three chart windows exactly, so the front
-        # end never has to guess which window a 合计 belongs to.
+        # Aliases matching the chart windows exactly, so the front end
+        # never has to guess which window a 合计 belongs to.
         "window_day": _uv(days=days_30),
+        "window_week": _uv(days=days_7),
         "window_hour": _uv(hours=hours_24),
         "window_month": _uv(days=_days_in(months_12)),
         # Which buckets each window was built from. The hour view reads

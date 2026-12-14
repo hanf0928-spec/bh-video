@@ -938,7 +938,9 @@
       }
       if (gran) {
         trendGranularity =
-          gran === "hour" ? "hour" : gran === "month" ? "month" : "day";
+          gran === "hour" || gran === "week" || gran === "month"
+            ? gran
+            : "day";
         document
           .querySelectorAll('.trend-btn[data-granularity]')
           .forEach(function (b) {
@@ -951,6 +953,8 @@
           trendHint.textContent =
             trendGranularity === "hour"
               ? "按小时统计 · 近 24 小时，同一 IP 每天只记一次，计入当天首次访问的小时"
+              : trendGranularity === "week"
+              ? "近 7 天 · 同一 IP 一天内多次访问只记一次"
               : trendGranularity === "month"
               ? "按月统计 · UV 为当月每日去重人数之和"
               : "按天统计 · 同一 IP 一天内多次访问只记一次；小时图按首次访问时间分配";
@@ -1145,7 +1149,7 @@
   // The backend must be at least as new as this page. If it isn't, the
   // UV totals silently fall back to bucket sums and the day/hour views
   // look like they disagree — so say it out loud instead.
-  const EXPECTED_API_BUILD = "2026-12-11-reconcile";
+  const EXPECTED_API_BUILD = "2026-12-14-week-window";
 
   function checkBuild(data) {
     if (!buildWarn) return;
@@ -1287,13 +1291,17 @@
   let uvUnique = {};
 
   function trendRows() {
-    const src =
-      trendGranularity === "hour"
-        ? trendData.hourly
-        : trendGranularity === "month"
-        ? trendData.monthly
-        : trendData.daily;
-    return Array.isArray(src) ? src : [];
+    if (trendGranularity === "hour") {
+      return Array.isArray(trendData.hourly) ? trendData.hourly : [];
+    }
+    if (trendGranularity === "month") {
+      return Array.isArray(trendData.monthly) ? trendData.monthly : [];
+    }
+    const daily = Array.isArray(trendData.daily) ? trendData.daily : [];
+    // "近 7 天" is just the tail of the same daily series the day view
+    // uses — no separate backend window, so it can never disagree with
+    // the day chart the way two independently-computed windows could.
+    return trendGranularity === "week" ? daily.slice(-7) : daily;
   }
 
   // Each granularity stores its x-axis value under a different key.
@@ -1305,6 +1313,8 @@
     const k =
       trendGranularity === "hour"
         ? uvUnique.window_hour
+        : trendGranularity === "week"
+        ? uvUnique.window_week
         : trendGranularity === "month"
         ? uvUnique.window_month
         : uvUnique.window_day;
@@ -1384,6 +1394,8 @@
           : trendGranularity === "month"
           ? "月均"
           : "日均";
+      // "week" is still a daily series (see trendRows()), so it shares
+      // the 日均 label with "day" — only the window text below differs.
       // For UV the plain array sum is a bucket sum (visitor-days or
       // visitor-hours), not a head count. Show the deduplicated number
       // when the backend has it, and keep the bucket sum as a footnote
@@ -1398,7 +1410,13 @@
           totalText = formatNumber(uniq) + " " + meta.unit;
           footnote =
             '<span class="trend-sum-item trend-sum-note">' +
-            esc(avgLabel === "时均" ? "各小时相加" : avgLabel === "月均" ? "各月相加" : "各天相加") +
+            esc(
+              avgLabel === "时均"
+                ? "各小时相加"
+                : avgLabel === "月均"
+                ? "各月相加"
+                : "各天相加"
+            ) +
             "：" +
             esc(formatNumber(total)) +
             " " +
@@ -1412,6 +1430,8 @@
       const windowLabel =
         trendGranularity === "hour"
           ? "近 24 小时合计"
+          : trendGranularity === "week"
+          ? "近 7 天合计"
           : trendGranularity === "month"
           ? "近 12 个月合计"
           : "近 30 天合计";
@@ -1451,6 +1471,8 @@
       return;
     }
     if (trendDetailHint) {
+      // "week" renders the same unit ("天") as "day" — only the row
+      // count differs, and that's already baked into rows.length.
       trendDetailHint.textContent =
         trendGranularity === "hour"
           ? "近 " + rows.length + " 小时"
