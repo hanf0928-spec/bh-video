@@ -1456,7 +1456,7 @@
   // The backend must be at least as new as this page. If it isn't, the
   // UV totals silently fall back to bucket sums and the day/hour views
   // look like they disagree — so say it out loud instead.
-  const EXPECTED_API_BUILD = "2026-12-14-week-window";
+  const EXPECTED_API_BUILD = "2026-12-15-episode-7d-window";
 
   function checkBuild(data) {
     if (!buildWarn) return;
