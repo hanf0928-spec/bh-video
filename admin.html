@@ -6,7 +6,7 @@
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css?v=20261045" />
-  <link rel="stylesheet" href="admin.css?v=20261221" />
+  <link rel="stylesheet" href="admin.css?v=20261222" />
 </head>
 <body class="admin-page">
   <!-- ========== Login screen ========== -->
@@ -382,6 +382,8 @@
         <div class="admin-card-head">
           <h2>🎬 已上传作品库</h2>
           <div class="admin-header-actions">
+            <span id="libraryDupHint" class="admin-muted"></span>
+            <button id="libraryDupFilterBtn" class="btn-secondary" type="button" hidden>⚠️ 仅看重复标题</button>
             <button id="reloadLibraryBtn" class="btn-secondary" type="button">刷新列表</button>
             <button id="clearLibraryBtn" class="btn-danger" type="button">🧹 清空全部</button>
           </div>
@@ -590,6 +592,6 @@
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261223"></script>
+  <script src="admin.js?v=20261224"></script>
 </body>
 </html>

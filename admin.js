@@ -1182,6 +1182,145 @@
   });
 
   /* ---------- Library list ---------- */
+  const libraryDupHint = document.getElementById("libraryDupHint");
+  const libraryDupFilterBtn = document.getElementById("libraryDupFilterBtn");
+  // Full catalog from the last successful load, kept around so the
+  // "仅看重复标题" toggle can re-render client-side without refetching.
+  let libraryFullList = [];
+  let libraryShowDupOnly = false;
+
+  function renderLibraryRows(list) {
+    if (!list.length) {
+      libraryTbody.innerHTML =
+        '<tr class="empty-row"><td colspan="6">' +
+        (libraryShowDupOnly ? "没有发现重复标题" : "暂无作品，请在上方批量上传") +
+        "</td></tr>";
+      return;
+    }
+
+    // Count how many entries share each (trimmed) title, so rows whose
+    // title collides with another row — the exact symptom behind
+    // "播放排行里同一部剧出现好几次" — can be flagged right here instead
+    // of requiring a manual scroll-and-compare through a long table.
+    const titleCounts = {};
+    libraryFullList.forEach(function (s) {
+      const t = (s.title || "").trim();
+      titleCounts[t] = (titleCounts[t] || 0) + 1;
+    });
+
+    libraryTbody.innerHTML = list
+      .map(function (s, i) {
+        // The catalog endpoint only ships the first episode (perf),
+        // so prefer the authoritative `episode_count` field.
+        const epCount = Number(s.episode_count) || (s.episodes || []).length;
+        const safeId = esc(s.id);
+        const titleTrim = (s.title || "").trim();
+        const isDup = (titleCounts[titleTrim] || 0) > 1;
+        return (
+          '<tr class="' + (isDup ? "dup-title-row" : "") + '">' +
+          "<td>" +
+          (i + 1) +
+          "</td>" +
+          "<td>" +
+          safeId +
+          "</td>" +
+          "<td>" +
+          esc(s.title) +
+          (isDup
+            ? ' <span class="dup-title-badge" title="标题与其他 ' +
+              (titleCounts[titleTrim] - 1) +
+              ' 条记录重复">⚠️ 重复×' +
+              titleCounts[titleTrim] +
+              "</span>"
+            : "") +
+          "</td>" +
+          "<td>" +
+          esc(s.category) +
+          "</td>" +
+          '<td class="num">' +
+          epCount +
+          "</td>" +
+          '<td class="row-actions">' +
+          '<a class="btn-link" target="_blank" href="player.html?id=' +
+          encodeURIComponent(s.id) +
+          '">查看</a>' +
+          ' <button type="button" class="btn-link btn-link-danger" data-del-series-id="' +
+          safeId +
+          '" data-del-series-title="' +
+          esc(s.title) +
+          '">🗑️ 删除</button>' +
+          "</td>" +
+          "</tr>"
+        );
+      })
+      .join("");
+
+    // Bind row-level delete handlers after render.
+    libraryTbody
+      .querySelectorAll("button[data-del-series-id]")
+      .forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const id = btn.getAttribute("data-del-series-id");
+          const title = btn.getAttribute("data-del-series-title") || id;
+          deleteSeries(id, title);
+        });
+      });
+  }
+
+  function updateLibraryDupHint() {
+    if (!libraryDupHint || !libraryDupFilterBtn) return;
+    const titleCounts = {};
+    libraryFullList.forEach(function (s) {
+      const t = (s.title || "").trim();
+      titleCounts[t] = (titleCounts[t] || 0) + 1;
+    });
+    const dupTitles = Object.keys(titleCounts).filter(function (t) {
+      return t && titleCounts[t] > 1;
+    });
+    const dupCount = dupTitles.reduce(function (sum, t) {
+      return sum + titleCounts[t];
+    }, 0);
+    if (dupTitles.length) {
+      libraryDupHint.textContent =
+        "⚠️ 发现 " + dupTitles.length + " 组重复标题，共 " + dupCount + " 条记录";
+      libraryDupHint.classList.add("admin-warn");
+      libraryDupFilterBtn.hidden = false;
+    } else {
+      libraryDupHint.textContent = "";
+      libraryDupHint.classList.remove("admin-warn");
+      libraryDupFilterBtn.hidden = true;
+      libraryShowDupOnly = false;
+      libraryDupFilterBtn.textContent = "⚠️ 仅看重复标题";
+    }
+  }
+
+  function applyLibraryFilter() {
+    if (!libraryShowDupOnly) {
+      renderLibraryRows(libraryFullList);
+      return;
+    }
+    const titleCounts = {};
+    libraryFullList.forEach(function (s) {
+      const t = (s.title || "").trim();
+      titleCounts[t] = (titleCounts[t] || 0) + 1;
+    });
+    renderLibraryRows(
+      libraryFullList.filter(function (s) {
+        return (titleCounts[(s.title || "").trim()] || 0) > 1;
+      })
+    );
+  }
+
+  if (libraryDupFilterBtn) {
+    libraryDupFilterBtn.addEventListener("click", function () {
+      libraryShowDupOnly = !libraryShowDupOnly;
+      libraryDupFilterBtn.textContent = libraryShowDupOnly
+        ? "显示全部作品"
+        : "⚠️ 仅看重复标题";
+      applyLibraryFilter();
+    });
+  }
+
   function loadLibrary() {
     if (tabLibrary.hidden) return;
     // The admin library table only needs id / title / category / episode
@@ -1192,60 +1331,11 @@
         return r.ok ? r.json() : null;
       })
       .then(function (data) {
-        const list = (data && data.imported) || [];
-        if (!list.length) {
-          libraryTbody.innerHTML =
-            '<tr class="empty-row"><td colspan="6">暂无作品，请在上方批量上传</td></tr>';
-          return;
-        }
-        libraryTbody.innerHTML = list
-          .map(function (s, i) {
-            // The catalog endpoint only ships the first episode (perf),
-            // so prefer the authoritative `episode_count` field.
-            const epCount = Number(s.episode_count) || (s.episodes || []).length;
-            const safeId = esc(s.id);
-            return (
-              "<tr>" +
-              "<td>" +
-              (i + 1) +
-              "</td>" +
-              "<td>" +
-              safeId +
-              "</td>" +
-              "<td>" +
-              esc(s.title) +
-              "</td>" +
-              "<td>" +
-              esc(s.category) +
-              "</td>" +
-              '<td class="num">' +
-              epCount +
-              "</td>" +
-              '<td class="row-actions">' +
-              '<a class="btn-link" target="_blank" href="player.html?id=' +
-              encodeURIComponent(s.id) +
-              '">查看</a>' +
-              ' <button type="button" class="btn-link btn-link-danger" data-del-series-id="' +
-              safeId +
-              '" data-del-series-title="' +
-              esc(s.title) +
-              '">🗑️ 删除</button>' +
-              "</td>" +
-              "</tr>"
-            );
-          })
-          .join("");
-
-        // Bind row-level delete handlers after render.
-        libraryTbody
-          .querySelectorAll("button[data-del-series-id]")
-          .forEach(function (btn) {
-            btn.addEventListener("click", function () {
-              const id = btn.getAttribute("data-del-series-id");
-              const title = btn.getAttribute("data-del-series-title") || id;
-              deleteSeries(id, title);
-            });
-          });
+        libraryFullList = (data && data.imported) || [];
+        libraryShowDupOnly = false;
+        if (libraryDupFilterBtn) libraryDupFilterBtn.textContent = "⚠️ 仅看重复标题";
+        updateLibraryDupHint();
+        renderLibraryRows(libraryFullList);
       })
       .catch(function () {});
   }
