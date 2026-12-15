@@ -50,6 +50,7 @@ if [ "$SOURCE_ROOT" != "$PROJECT_DIR" ]; then
         --exclude 'cos_config.json' \
         --exclude 'ads_config.json' \
         --exclude 'ads_preroll_rotation.json' \
+        --exclude 'episode_daily.json' \
         --exclude 'server.log' \
         "$SOURCE_ROOT/" "$PROJECT_DIR/"
 fi

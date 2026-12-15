@@ -8,6 +8,7 @@ Why this file exists
 The project is a pure static front-end, but we need to persist a handful
 of counters into files inside the project folder:
   - play counts (views.json)
+  - per-episode daily plays (episode_daily.json) — powers the 7-day leaderboard
   - user-imported series (videos.local.json)
   - ad impression / click counts (ads_stats.json)
   - daily unique-visitor IPs (visits.json)
@@ -75,6 +76,7 @@ LIKES_FILE = os.path.join(ROOT_DIR, "likes.json")
 COS_CONFIG_FILE = os.path.join(ROOT_DIR, "cos_config.json")
 DAILY_FILE = os.path.join(ROOT_DIR, "daily.json")
 HOURLY_FILE = os.path.join(ROOT_DIR, "hourly.json")
+EPISODE_DAILY_FILE = os.path.join(ROOT_DIR, "episode_daily.json")
 VISITS_HOURLY_FILE = os.path.join(ROOT_DIR, "visits_hourly.json")
 VALID_EVENTS = ("open", "play", "ended")
 EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
@@ -84,11 +86,12 @@ EVENT_FIELD = {"open": "opens", "play": "plays", "ended": "ends"}
 # frontend that expects a newer build than the backend reports shows a
 # warning instead of silently rendering numbers under the wrong
 # assumptions (that is how "day 10 vs hour 39" got past QA twice).
-API_BUILD = "2026-12-14-week-window"
+API_BUILD = "2026-12-15-episode-7d-window"
 
 # The admin "视频播放次数排行" table is a leaderboard, not a full dump.
-# Only this many top-played episodes are sent to the browser; the KPI
-# totals are still summed over every episode server-side.
+# Only this many top-played episodes are sent to the browser (ranked by
+# plays within EPISODE_STATS_WINDOW_DAYS). The KPI totals are still
+# summed over every episode server-side.
 TOP_EPISODES = 20
 
 # File-extension buckets used when scanning a COS prefix for a drama series.
@@ -1838,6 +1841,126 @@ def _bump_hourly(metric, amount=1):
     except Exception:
         _flush_hourly()
 
+# ---------------------------------------------------------------------------
+# Per-episode daily play ledger (episode_daily.json)
+# ---------------------------------------------------------------------------
+# views.json holds LIFETIME totals per episode and daily.json holds a
+# SITE-WIDE per-day total — neither can answer "which episodes were
+# played the most in the last 7 days?", which is what the admin
+# "视频播放次数排行" leaderboard now shows. So we keep one extra ledger:
+#
+#   {
+#     "2026-12-15": { "<videoId>": 37, "<videoId>": 12, ... },
+#     "2026-12-14": { ... },
+#     ...
+#   }
+#
+# Only PLAYS are recorded (the leaderboard ranks by plays). Buckets older
+# than EPISODE_DAILY_KEEP_DAYS are pruned on every write, so the file stays
+# bounded at (retention × episodes) integers. Retention is deliberately
+# longer than the 7-day window so a slightly future window change doesn't
+# silently lose history.
+EPISODE_DAILY_KEEP_DAYS = 30
+EPISODE_STATS_WINDOW_DAYS = 7
+
+_episode_daily_cache = None
+_episode_daily_lock = threading.Lock()
+
+
+def _load_episode_daily():
+    """Return the shared per-episode daily cache, loading from disk once."""
+    global _episode_daily_cache
+    if _episode_daily_cache is not None:
+        return _episode_daily_cache
+    data = {}
+    if os.path.isfile(EPISODE_DAILY_FILE):
+        try:
+            with open(EPISODE_DAILY_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    _episode_daily_cache = data
+    return data
+
+
+def _flush_episode_daily():
+    """Synchronous disk write of the per-episode daily cache."""
+    stats = _episode_daily_cache
+    if stats is None:
+        return
+    tmp_path = EPISODE_DAILY_FILE + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(tmp_path, EPISODE_DAILY_FILE)
+    except OSError:
+        pass  # best-effort: one lost tick only undercounts one play
+
+
+def _bump_episode_daily(video_id, amount=1):
+    """
+    Record `amount` plays for `video_id` on today's (UTC+8) bucket.
+
+    Same pattern as _bump_daily / _bump_hourly: the in-memory cache is
+    updated synchronously (so the very next dashboard read sees the
+    play) and the disk write is handed to a daemon thread, keeping the
+    telemetry request off the disk's critical path.
+    """
+    if not video_id:
+        return
+    day = _today_str()
+    cutoff = (
+        datetime.datetime.utcnow()
+        + datetime.timedelta(hours=8)
+        - datetime.timedelta(days=EPISODE_DAILY_KEEP_DAYS)
+    ).strftime("%Y-%m-%d")
+    with _episode_daily_lock:
+        data = _load_episode_daily()
+        entry = data.get(day)
+        if not isinstance(entry, dict):
+            entry = {}
+        entry[video_id] = int(entry.get(video_id) or 0) + int(amount)
+        data[day] = entry
+        # Prune stale day buckets so the file can't grow without bound.
+        for k in [k for k in data if not isinstance(k, str) or k < cutoff]:
+            data.pop(k, None)
+    try:
+        t = threading.Thread(target=_flush_episode_daily, daemon=True)
+        t.start()
+    except Exception:
+        _flush_episode_daily()
+
+
+def _episode_plays_window(window_days=None):
+    """
+    Sum per-episode plays over the last `window_days` days, INCLUDING
+    today (so the default 7 means "today + the previous 6 days").
+
+    Returns {videoId: plays}. Episodes with no recorded plays in the
+    window are simply absent from the map.
+    """
+    days = int(window_days or EPISODE_STATS_WINDOW_DAYS)
+    today = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    wanted = {
+        (today - datetime.timedelta(days=i)).strftime("%Y-%m-%d")
+        for i in range(days)
+    }
+    totals = {}
+    with _episode_daily_lock:
+        data = _load_episode_daily()
+        for day, per_ep in data.items():
+            if day not in wanted or not isinstance(per_ep, dict):
+                continue
+            for vid, n in per_ep.items():
+                try:
+                    totals[vid] = totals.get(vid, 0) + int(n or 0)
+                except (TypeError, ValueError):
+                    continue
+    return totals
+
+
 def _reconcile_day_hour_totals(metrics=None):
     """
     Make every day's hour buckets sum to that day's total.
@@ -2955,6 +3078,14 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         # holds lifetime totals).
         _bump_daily(field)
 
+        # Plays additionally land in the per-EPISODE daily ledger, which
+        # is what the "最近 7 天 top 20" leaderboard ranks by.
+        if event == "play":
+            try:
+                _bump_episode_daily(video_id)
+            except Exception:
+                pass
+
         self._send_json(
             HTTPStatus.OK,
             {"ok": True, "id": video_id, "stats": updated},
@@ -3475,20 +3606,42 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         likes_items.sort(key=lambda x: (-x["count"], x["title"]))
         total_likes = sum(item["count"] for item in likes_items)
 
-        # Top-N plays ranking. The dashboard only ever renders a leaderboard,
-        # so shipping every episode's counters (which grows with the whole
-        # library) is pure payload. Sort here — by exactly the metric the
-        # table is labelled with — and keep the head. Totals above are
-        # summed from the FULL map, so cutting the list never changes them.
+        # Top-N plays ranking for the LAST 7 DAYS (episode_daily.json),
+        # not lifetime. Rationale: a leaderboard of all-time plays is
+        # dominated by whatever was popular weeks ago and stops being
+        # actionable. Each entry keeps its lifetime counters, plus a
+        # `plays_window` field carrying the 7-day play count that the
+        # sort is based on.
+        #
+        # Episodes with no plays in the window are NOT dropped — they
+        # stay in the pool (with plays_window 0) and are ordered by
+        # lifetime plays, so a quiet week still renders a sensible
+        # leaderboard instead of an empty table.
+        plays_window = _episode_plays_window(EPISODE_STATS_WINDOW_DAYS)
+
+        def _window_plays(key):
+            return int(plays_window.get(key) or 0)
+
+        def _lifetime_plays(entry):
+            return int((entry or {}).get("plays") or 0) if isinstance(entry, dict) else 0
+
         top_episodes = {}
-        for key, entry in sorted(
+        ordered = sorted(
             play_stats.items(),
-            key=lambda kv: (
-                int((kv[1] or {}).get("plays") or 0) if isinstance(kv[1], dict) else 0
-            ),
+            key=lambda kv: (_window_plays(kv[0]), _lifetime_plays(kv[1])),
             reverse=True,
-        )[:TOP_EPISODES]:
-            top_episodes[key] = entry
+        )
+        # Any episode that only shows up in the window ledger (e.g. its
+        # lifetime row was pruned from views.json) still deserves a slot.
+        for vid in plays_window:
+            if vid not in play_stats:
+                ordered.append((vid, {}))
+        ordered = ordered[:TOP_EPISODES]
+
+        for key, entry in ordered:
+            merged = dict(entry) if isinstance(entry, dict) else {}
+            merged["plays_window"] = _window_plays(key)
+            top_episodes[key] = merged
 
         self._send_json(
             HTTPStatus.OK,
@@ -3498,6 +3651,7 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
                 "generated_at": today.strftime("%Y-%m-%d %H:%M:%S"),
                 "videos": {
                     "episodes": top_episodes,
+                    "window_days": EPISODE_STATS_WINDOW_DAYS,
                     "top_n": TOP_EPISODES,
                     "episodes_total": len(play_stats),
                     "totals": {

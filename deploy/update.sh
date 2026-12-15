@@ -28,6 +28,7 @@ RUNTIME_FILES=(
     cos_config.json
     ads_config.json
     ads_preroll_rotation.json
+    episode_daily.json
 )
 
 # The service account is NOT portable: Debian/Ubuntu use www-data, while

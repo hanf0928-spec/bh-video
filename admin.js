@@ -1778,25 +1778,34 @@
       '<tr class="empty-row"><td colspan="4">暂无广告数据</td></tr>';
   }
 
-  // Leaderboard length. The backend already trims to the top N by plays;
-  // slicing again keeps the table at 20 rows even when an older backend
-  // still returns the full map.
+  // Leaderboard length. The backend already trims to the top N by the
+  // 7-day play window; slicing again keeps the table at 20 rows even
+  // when an older backend still returns the full map.
   const TOP_EPISODES = 20;
+  // Days in the ranking window. The backend reports its own value in
+  // `meta.window_days`; this is only the fallback for an older backend
+  // build that predates the windowed leaderboard.
+  const DEFAULT_WINDOW_DAYS = 7;
 
   function renderVideosTable(episodeMap, meta) {
+    const windowDays =
+      meta && typeof meta.window_days === "number"
+        ? meta.window_days
+        : DEFAULT_WINDOW_DAYS;
     if (videosHint) {
       const total = meta && typeof meta.episodes_total === "number"
         ? meta.episodes_total
         : null;
       videosHint.textContent =
-        "按真实播放次数 (plays) 从高到低 · 仅显示前 " + TOP_EPISODES + " 条" +
+        "按最近 " + windowDays + " 天真实播放次数 (plays) 从高到低 · 仅显示前 " +
+        TOP_EPISODES + " 条" +
         (total && total > TOP_EPISODES
           ? "（共 " + formatNumber(total) + " 条有记录）"
           : "");
     }
     if (!episodeMap || typeof episodeMap !== "object") {
       videosTbody.innerHTML =
-        '<tr class="empty-row"><td colspan="7">暂无视频播放数据</td></tr>';
+        '<tr class="empty-row"><td colspan="8">暂无视频播放数据</td></tr>';
       return;
     }
 
@@ -1829,6 +1838,7 @@
         const opens = Number(entry.opens) || 0;
         const plays = Number(entry.plays) || 0;
         const ends = Number(entry.ends) || 0;
+        const playsWindow = Number(entry.plays_window) || 0;
         const finishRate = plays > 0 ? (ends / plays) * 100 : 0;
         return {
           seriesTitle: seriesTitle,
@@ -1836,17 +1846,21 @@
           opens: opens,
           plays: plays,
           ends: ends,
+          playsWindow: playsWindow,
           finishRate: finishRate,
         };
       })
       .sort(function (a, b) {
+        // Rank by the windowed plays; lifetime plays only breaks ties
+        // (matches the backend's ordering).
+        if (b.playsWindow !== a.playsWindow) return b.playsWindow - a.playsWindow;
         return b.plays - a.plays;
       })
       .slice(0, TOP_EPISODES);
 
     if (!rows.length) {
       videosTbody.innerHTML =
-        '<tr class="empty-row"><td colspan="7">暂无视频播放数据</td></tr>';
+        '<tr class="empty-row"><td colspan="8">暂无视频播放数据</td></tr>';
       return;
     }
 
@@ -1863,12 +1877,15 @@
           "<td>" +
           esc(r.epTitle) +
           "</td>" +
+          '<td class="num"><strong>' +
+          formatNumber(r.playsWindow) +
+          "</strong></td>" +
           '<td class="num">' +
           formatNumber(r.opens) +
           "</td>" +
-          '<td class="num"><strong>' +
+          '<td class="num">' +
           formatNumber(r.plays) +
-          "</strong></td>" +
+          "</td>" +
           '<td class="num">' +
           formatNumber(r.ends) +
           "</td>" +

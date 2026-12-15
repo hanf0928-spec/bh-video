@@ -148,7 +148,7 @@
       <section class="admin-card">
         <div class="admin-card-head">
           <h2>🎬 视频播放次数排行</h2>
-          <span class="admin-muted" id="videosHint">按真实播放次数 (plays) 从高到低</span>
+          <span class="admin-muted" id="videosHint">按最近 7 天真实播放次数 (plays) 从高到低</span>
         </div>
         <table class="admin-table">
           <thead>
@@ -156,8 +156,9 @@
               <th>#</th>
               <th>剧集</th>
               <th>集数</th>
+              <th class="num">近7天播放</th>
               <th class="num">打开</th>
-              <th class="num">播放</th>
+              <th class="num">播放(累计)</th>
               <th class="num">看完</th>
               <th class="num">完播率</th>
             </tr>
@@ -589,6 +590,6 @@
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261222"></script>
+  <script src="admin.js?v=20261223"></script>
 </body>
 </html>
