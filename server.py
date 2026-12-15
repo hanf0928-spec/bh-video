@@ -1266,10 +1266,16 @@ def _build_series_batch_from_cos(parent_prefix, category, author):
 
     Returns (series_list, failures, meta, error_str).
 
-    - `series_list`  : list of fully-formed Series dicts, deduped by id
-                       within the same batch call.
+    - `series_list`  : list of fully-formed Series dicts. Sub-folders whose
+                       TITLE exactly matches an already-known title (either
+                       earlier in this same batch, or already persisted in
+                       the library) are skipped rather than built — see the
+                       title-dedup note below. Genuinely different titles
+                       that happen to slugify to the same id are still kept,
+                       with a numeric suffix appended to the id.
     - `failures`     : list of {"name": "...", "prefix": "...", "error": "..."}
-                       for sub-dirs that couldn't be built (no videos, etc.).
+                       for sub-dirs that couldn't be built (no videos, etc.)
+                       OR were skipped as duplicate titles.
     - `meta`         : summary for the UI: scanned folders, built series…
     - `error_str`    : top-level fatal error (COS down, no sub-dirs) or None.
     """
@@ -1297,6 +1303,28 @@ def _build_series_batch_from_cos(parent_prefix, category, author):
     # Hard cap: never try to build more than MAX_SERIES_PER_IMPORT at once.
     subdirs = subdirs[:MAX_SERIES_PER_IMPORT]
 
+    # Dedup against titles that ALREADY exist in the persisted library —
+    # not just within this one batch call. Without this, re-running a
+    # batch import over a parent folder that contains leftover /
+    # near-duplicate sub-folders (e.g. a drama re-uploaded with a
+    # trailing space or different punctuation in the folder name —
+    # both of which collapse to the SAME slugified id, see
+    # _slugify_series_id) used to silently create a second, third,
+    # fourth... series with a numeric-suffixed id (a-2, a-3, ...) that
+    # LOOKS identical in the admin UI, and then accumulates its own,
+    # separate play-count row in the leaderboard forever. Real titles
+    # that merely collide in slug-space (genuinely different shows)
+    # still get the suffix fallback below — only an EXACT title match
+    # is treated as "this is the same show, skip it".
+    seen_titles = set()
+    try:
+        with _library_lock:
+            for s in _load_library():
+                if isinstance(s, dict) and s.get("title"):
+                    seen_titles.add(str(s["title"]).strip())
+    except Exception:
+        pass  # best-effort: worst case we fall back to pure id-collision dedup
+
     series_list = []
     failures = []
     seen_ids = set()
@@ -1316,8 +1344,27 @@ def _build_series_batch_from_cos(parent_prefix, category, author):
             )
             continue
 
-        # Guard against two folders slugifying to the same id. Append
-        # a numeric suffix so later imports don't silently overwrite.
+        title_clean = (series.get("title") or "").strip()
+        if title_clean in seen_titles:
+            # Same title as a series we already have (either from an
+            # earlier sub-folder in THIS batch, or already persisted in
+            # the library) — almost certainly a duplicate/leftover
+            # folder rather than a genuinely different show. Skip it
+            # instead of minting a confusing look-alike entry.
+            failures.append(
+                {
+                    "name": sub["name"],
+                    "prefix": sub["prefix"],
+                    "error": "标题与已导入作品重复，已跳过（如需覆盖请改用单个导入并指定相同 ID）",
+                }
+            )
+            continue
+        seen_titles.add(title_clean)
+
+        # Guard against two folders slugifying to the same id DESPITE
+        # having genuinely different titles (e.g. titles that differ
+        # only in characters _slugify_series_id strips out). Append a
+        # numeric suffix so later imports don't silently overwrite.
         base_id = series["id"]
         new_id = base_id
         suffix = 2
