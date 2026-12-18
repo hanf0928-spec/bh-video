@@ -725,33 +725,52 @@
 
     // One-shot "open" telemetry so dashboard counts matches reality
     // even when users just swipe through the home feed without tapping.
+    // Same gate also drives the home-feed pre-roll ad trigger below —
+    // swiping past N distinct works pops an interstitial ad even if
+    // the visitor never opens the full player (see ads.js
+    // notifyHomeSeriesSwitch / module header "Home-feed TRIGGER rule").
+    let shouldPreRoll = false;
     if (!item.dataset.openReported) {
       item.dataset.openReported = "1";
       if (seriesId) reportStat(seriesId, 1, "open");
+      const Ads = window.BHAds;
+      if (seriesId && Ads && typeof Ads.notifyHomeSeriesSwitch === "function") {
+        shouldPreRoll = Ads.notifyHomeSeriesSwitch(seriesId);
+      }
     }
 
     if (!seriesId || !video) return;
 
     // Lazy-hydrate the actual episode source once per series, then
     // start the muted preview.
-    hydrateSeriesSrc(seriesId).then((series) => {
-      // The user may have swiped past this card while we were loading.
+    const startPreview = () => {
       if (!item.classList.contains("is-active")) return;
-      const firstEp = series && (series.episodes || [])[0];
-      if (!firstEp || !firstEp.src) return;
-      if (!video.src) {
-        video.src = firstEp.src;
-        video.load();
-      }
-      const p = video.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          // Autoplay blocked → leave the center play icon visible as
-          // a hint; a tap still opens the full player page.
-          item.classList.add("is-paused");
-        });
-      }
-    });
+      hydrateSeriesSrc(seriesId).then((series) => {
+        // The user may have swiped past this card while we were loading.
+        if (!item.classList.contains("is-active")) return;
+        const firstEp = series && (series.episodes || [])[0];
+        if (!firstEp || !firstEp.src) return;
+        if (!video.src) {
+          video.src = firstEp.src;
+          video.load();
+        }
+        const p = video.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {
+            // Autoplay blocked → leave the center play icon visible as
+            // a hint; a tap still opens the full player page.
+            item.classList.add("is-paused");
+          });
+        }
+      });
+    };
+
+    const Ads = window.BHAds;
+    if (shouldPreRoll && Ads && typeof Ads.playPreRoll === "function") {
+      Ads.playPreRoll().finally(startPreview);
+    } else {
+      startPreview();
+    }
   }
 
   function deactivateItem(item) {

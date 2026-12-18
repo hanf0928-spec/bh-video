@@ -47,6 +47,20 @@
     The ad overlay stays for `skipAfter` seconds, then the
     close/skip button becomes enabled.
 
+  Home-feed TRIGGER rule — separate, independent counter so a
+  visitor who only ever swipes through the home page (never opens
+  the full player) still sees ads, not just people who watch
+  episodes in depth:
+    • Every time a NEW series card becomes active on the home feed
+      (swiping past it counts once, same one-shot gate as its
+      "open" telemetry), a dedicated counter advances.
+    • Once it reaches `everySeries` (the SAME admin-configured
+      threshold Phase 2 uses), a pre-roll ad fires and the counter
+      resets — independent of whether Phase 1/2's own state has
+      fired an ad yet, since swiping artwork-to-artwork is not the
+      same signal as "watched N episodes deep" or "opened N series
+      in the player".
+
   Configuration source
   --------------------
   `DEFAULT_AD_CONFIG` below is the built-in fallback. On boot the
@@ -299,6 +313,10 @@
    *                                     // change detection)
    *     seriesSinceLastAd:   number,    // # of NEW series opened since
    *                                     // the last ad (phase 2)
+   *     homeSwitchCount:     number,    // # of NEW series cards swiped
+   *                                     // past on the home feed since
+   *                                     // the last home-triggered ad
+   *                                     // (independent of phase 1/2)
    *   }
    */
   function readState() {
@@ -313,6 +331,7 @@
         firstSeriesMaxEp: Math.max(0, Number(parsed.firstSeriesMaxEp) || 0),
         lastSeriesId: String(parsed.lastSeriesId || ""),
         seriesSinceLastAd: Math.max(0, Number(parsed.seriesSinceLastAd) || 0),
+        homeSwitchCount: Math.max(0, Number(parsed.homeSwitchCount) || 0),
       };
     } catch (_) {
       return newState();
@@ -325,6 +344,7 @@
       firstSeriesMaxEp: 0,
       lastSeriesId: "",
       seriesSinceLastAd: 0,
+      homeSwitchCount: 0,
     };
   }
   function writeState(st) {
@@ -426,6 +446,36 @@
       // else: still inside the current series → no advance, no ad.
     }
 
+    writeState(st);
+    return fireAd;
+  }
+
+  /**
+   * Called by app.js (home feed) every time a NEW series card becomes
+   * active — i.e. the visitor swiped to a different work. Advances a
+   * dedicated counter (independent of the player's phase 1/2 state
+   * above, see module header "Home-feed TRIGGER rule") and returns
+   * `true` once it reaches `everySeries` artwork switches, so a pure
+   * home-browsing visitor sees a pre-roll ad too, not only people who
+   * open the full player and watch episodes.
+   *
+   * Callers are expected to only call this ONCE per card (the same
+   * one-shot gate used for that card's "open" telemetry), so no
+   * further dedup happens here.
+   */
+  function notifyHomeSeriesSwitch(seriesId) {
+    if (!seriesId) return false;
+    const cfg = AD_CONFIG.preRoll;
+    if (!cfg || !cfg.enabled) return false;
+    const everyN = Math.max(1, Number(cfg.everySeries) || 1);
+
+    const st = readState();
+    st.homeSwitchCount += 1;
+    let fireAd = false;
+    if (st.homeSwitchCount >= everyN) {
+      fireAd = true;
+      st.homeSwitchCount = 0;
+    }
     writeState(st);
     return fireAd;
   }
@@ -855,10 +905,11 @@
     boot();
   }
 
-  // Public API exposed to player.js
+  // Public API exposed to player.js / app.js
   window.BHAds = {
     config: AD_CONFIG,
     notifyEpisodeOpen,
+    notifyHomeSeriesSwitch,
     playPreRoll,
     episodeCount,
     resetCounter,
