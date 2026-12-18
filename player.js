@@ -508,14 +508,16 @@
     return target;
   }
 
-  /* ---------- Tap-to-hide floating buttons ----------
-     Tapping the video surface toggles a body-level class that hides
-     every floating button (back chip, like/share/episode rail, the
-     center play/pause bubble) so the clip can be viewed unobstructed.
-     Ad placements (bhv-ad-*) live outside the feed markup entirely and
-     are therefore untouched by this toggle. */
-  function toggleChrome() {
-    document.body.classList.toggle("feed-ui-hidden");
+  /* ---------- Chrome visibility (title / floating buttons) ----------
+     A body-level class hides every floating button (back chip,
+     like/share/episode/fullscreen rail, the bottom title/info panel)
+     so the clip can be viewed unobstructed. It's driven ONLY by
+     fullscreen state now (see the fullscreenchange handler below) —
+     entering fullscreen hides the chrome, exiting restores it. Ad
+     placements (bhv-ad-*) live outside the feed markup entirely and
+     are therefore untouched. */
+  function setChromeHidden(hidden) {
+    document.body.classList.toggle("feed-ui-hidden", !!hidden);
   }
 
   /* ---------- Fullscreen toggle ----------
@@ -579,9 +581,11 @@
 
   /** Reflect the current fullscreen state onto every fullscreen button
    *  (icon swap + aria-label); only the card that's actually fullscreen
-   *  shows the "exit" state. */
+   *  shows the "exit" state. Also hides the title/floating-button
+   *  chrome while fullscreen is active, restoring it on exit. */
   function updateFullscreenButtons() {
     const activeEl = getFullscreenElement();
+    setChromeHidden(!!activeEl);
     document.querySelectorAll(".feed-fullscreen").forEach((btn) => {
       const item = btn.closest(".feed-item");
       const isFs = !!activeEl && item === activeEl;
@@ -602,6 +606,17 @@
 
   /* ---------- Per-card behaviour ---------- */
 
+  /** Shared play/pause toggle used by both the tap-catcher layer and
+   *  the center play/pause overlay button. */
+  function togglePlayPause(video) {
+    if (video.paused) {
+      const p = video.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } else {
+      video.pause();
+    }
+  }
+
   function bindCard(item) {
     const seriesId = item.dataset.seriesId;
     const epNum = Number(item.dataset.epNum);
@@ -616,27 +631,23 @@
     const shareBtn = item.querySelector(".feed-share");
     const epPicker = item.querySelector(".feed-ep-picker");
 
-    // Tapping the open video area toggles the floating buttons on/off.
-    // Uses a dedicated transparent layer (not a listener on <video>
-    // itself) because native video controls swallow/alter tap events
-    // inconsistently across mobile browsers; the layer is shortened via
-    // CSS so the native controls strip at the bottom stays reachable.
+    // Tapping the open video area toggles play/pause — same action as
+    // the center overlay button. Uses a dedicated transparent layer
+    // (not a listener on <video> itself) because native video controls
+    // swallow/alter tap events inconsistently across mobile browsers;
+    // the layer is shortened via CSS so the native controls strip at
+    // the bottom stays reachable.
     if (tapCatcher) {
       tapCatcher.addEventListener("click", (e) => {
         e.stopPropagation();
-        toggleChrome();
+        togglePlayPause(video);
       });
     }
 
     // The big center overlay toggles play/pause (doesn't navigate).
     playBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (video.paused) {
-        const p = video.play();
-        if (p && typeof p.catch === "function") p.catch(() => {});
-      } else {
-        video.pause();
-      }
+      togglePlayPause(video);
     });
 
     // Pause/play icon class toggles.

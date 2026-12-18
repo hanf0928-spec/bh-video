@@ -1576,11 +1576,12 @@ body.feed-page .feed-item .feed-playpause {
   background: rgba(0, 0, 0, 0.25);
 }
 
-/* Transparent layer that owns the "tap video to hide/show floating
-   buttons" gesture on the player page (see player.js toggleChrome()).
-   Sits above the <video> but below the gradient/buttons/text in paint
-   order (DOM-order stacking), and stops short of the bottom edge so
-   the native video controls strip stays directly tappable/draggable. */
+/* Transparent layer that owns the "tap video to pause/resume" gesture
+   on the player page (see player.js togglePlayPause(), wired up in
+   bindCard()). Sits above the <video> but below the gradient/buttons/
+   text in paint order (DOM-order stacking), and stops short of the
+   bottom edge so the native video controls strip stays directly
+   tappable/draggable. */
 .feed-tap-catcher {
   position: absolute;
   inset: 0;
@@ -2057,13 +2058,15 @@ body.player-feed-page .feed-container {
   right: 14px;
 }
 
-/* ---- Tap-to-hide floating buttons/overlays ----
-   Toggled via body.feed-ui-hidden by player.js when the viewer taps
-   the video. Fades out the back chip, the side action rail, the
-   paused-state play icon AND the bottom title/episode/description
-   block — i.e. everything that floats OVER the video. The <video>
-   itself, the gradient and any ad placements (bhv-ad-*, rendered
-   outside this markup) are left untouched. */
+/* ---- Fullscreen chrome hiding ----
+   Toggled via body.feed-ui-hidden by player.js's setChromeHidden(),
+   driven ONLY by fullscreen state (entering fullscreen hides, exiting
+   restores). Fades out the back chip, the side action rail (incl. the
+   fullscreen button itself), the paused-state play icon AND the
+   bottom title/episode/description block — i.e. everything that
+   floats OVER the video. The <video> itself, the gradient and any ad
+   placements (bhv-ad-*, rendered outside this markup) are left
+   untouched. */
 .feed-top-back,
 .feed-side,
 .feed-info,
