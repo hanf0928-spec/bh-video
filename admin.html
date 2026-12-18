@@ -558,6 +558,11 @@
           <span>alt 文案</span>
           <input type="text" data-f="alt" placeholder="顶部广告" />
         </label>
+        <label class="form-field form-field-wide">
+          <span>上传素材到 COS（自动填入 mediaUrl）</span>
+          <input type="file" data-f-upload accept="image/*,video/*" />
+          <span class="upload-status" data-upload-status></span>
+        </label>
       </div>
       <button type="button" class="ad-pool-del" data-del-ad-item>✕ 删除此素材</button>
     </div>
@@ -586,12 +591,17 @@
           <span>视频加载失败时的兜底图片 (仅视频类型)</span>
           <input type="text" data-f="fallbackImage" placeholder="https://.../fallback.jpg" />
         </label>
+        <label class="form-field form-field-wide">
+          <span>上传素材到 COS（自动填入 mediaUrl）</span>
+          <input type="file" data-f-upload accept="image/*,video/*" />
+          <span class="upload-status" data-upload-status></span>
+        </label>
       </div>
       <button type="button" class="ad-pool-del" data-del-ad-item>✕ 删除此素材</button>
     </div>
   </template>
 
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261225"></script>
+  <script src="admin.js?v=20261226"></script>
 </body>
 </html>

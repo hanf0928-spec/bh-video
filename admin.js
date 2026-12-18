@@ -996,6 +996,55 @@
     return out;
   }
 
+  /** Upload one file to COS via /api/admin/ads/upload and drop the
+   *  returned URL straight into this pool-item row's mediaUrl field
+   *  (and sync the type select to what the backend detected from the
+   *  file extension). */
+  function uploadAdFile(file, row) {
+    const statusEl = row.querySelector("[data-upload-status]");
+    const mediaUrlEl = row.querySelector('[data-f="mediaUrl"]');
+    const typeEl = row.querySelector('[data-f="type"]');
+    if (!file) return;
+    if (statusEl) {
+      statusEl.textContent = "上传中…";
+      statusEl.className = "upload-status";
+    }
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    fetch("/api/admin/ads/upload", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + getToken() },
+      body: fd,
+    })
+      .then(function (r) {
+        if (r.status === 401) {
+          showLogin();
+          throw new Error("登录已过期");
+        }
+        return r.json().then(function (d) {
+          return { ok: r.ok, d: d };
+        });
+      })
+      .then(function (res) {
+        if (!res.ok || !res.d || !res.d.ok) {
+          throw new Error((res.d && res.d.error) || "上传失败");
+        }
+        if (mediaUrlEl) mediaUrlEl.value = res.d.url;
+        if (typeEl && res.d.type) typeEl.value = res.d.type;
+        if (statusEl) {
+          statusEl.textContent = "上传成功";
+          statusEl.className = "upload-status ok";
+        }
+      })
+      .catch(function (err) {
+        if (err && err.message === "登录已过期") return;
+        if (statusEl) {
+          statusEl.textContent = "上传失败：" + (err && err.message);
+          statusEl.className = "upload-status err";
+        }
+      });
+  }
+
   /** Append one pool-item row (cloned from the slot's <template>) to
    *  its list container, optionally pre-filled from `item`. */
   function addAdPoolItem(slotName, item) {
@@ -1017,6 +1066,14 @@
     if (delBtn) {
       delBtn.addEventListener("click", function () {
         row.remove();
+      });
+    }
+    const uploadInput = row.querySelector("[data-f-upload]");
+    if (uploadInput) {
+      uploadInput.addEventListener("change", function () {
+        const file = uploadInput.files && uploadInput.files[0];
+        if (file) uploadAdFile(file, row);
+        uploadInput.value = "";
       });
     }
     list.appendChild(row);

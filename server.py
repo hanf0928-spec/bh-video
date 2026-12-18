@@ -40,6 +40,9 @@ POST /api/admin/ads_config      — save ad config/pools (media URL / click link
 GET  /api/admin/overview       — aggregated dashboard payload (token req.).
 GET  /api/admin/cos_config     — current COS config, secret masked (token req.).
 POST /api/admin/cos_config     — save COS config (secret_id/key/region/bucket/…) (token req.).
+POST /api/admin/ads/upload     — upload one ad creative (image/video) straight to COS
+                                  under AD/<new sub-folder>/<file>, returns its playable
+                                  URL (token req.).
 
 Every page GET (text/html) is also treated as a "visit" and the client
 IP is added to the UV set for today in visits.json.
@@ -55,6 +58,7 @@ import functools
 import gzip
 import hashlib
 import json
+import mimetypes
 import os
 import random
 import re
@@ -193,6 +197,15 @@ MAX_IMPORT_BYTES = 4 * 1024 * 1024  # 4 MiB JSON body
 MAX_SERIES_PER_IMPORT = 500
 MAX_EPISODES_PER_SERIES = 500
 MAX_STR_LEN = 2000
+
+# Ad creative upload (/api/admin/ads/upload) — images are small but a
+# short pre-roll video clip can be tens of MB, so this is generous
+# compared to MAX_IMPORT_BYTES (which is JSON-only).
+MAX_AD_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MiB
+# Top-level COS "folder" every ad upload lands under; see
+# _handle_admin_ads_upload — each upload gets its own fresh sub-folder
+# underneath this so creatives never collide or overwrite each other.
+AD_UPLOAD_COS_PREFIX = "AD"
 
 # A single lock guards every read/modify/write so concurrent requests
 # cannot lose updates.
@@ -1121,6 +1134,18 @@ def _build_object_url(client, cfg, key):
             )
         except Exception as e:
             raise RuntimeError("生成签名 URL 失败: %s" % e)
+
+
+def _sanitize_upload_filename(name):
+    """
+    Turn a client-supplied upload filename into something safe to use
+    as a COS object key segment: drop any directory portion the
+    browser might have sent (back/forward slashes), then replace
+    everything outside [A-Za-z0-9._-] with "_".
+    """
+    name = (name or "").strip().replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    return name[:128]
 
 
 def _slugify_series_id(name, fallback):
@@ -2724,6 +2749,38 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         return b""
 
     @staticmethod
+    def _extract_first_file_with_name(body, boundary):
+        """
+        Like `_extract_first_file`, but also returns the original
+        filename from the part's `Content-Disposition` header — needed
+        when the caller has to pick a file extension (e.g. ad creative
+        uploads), unlike `_extract_first_file`'s JSON-import callers
+        which don't care what the file was named.
+
+        Returns (filename, content_bytes); filename is "" if the part
+        has no parseable filename.
+        """
+        delimiter = ("--" + boundary).encode("utf-8")
+        parts = body.split(delimiter)
+        for part in parts:
+            if b"\r\n\r\n" not in part:
+                continue
+            head, _, content = part.partition(b"\r\n\r\n")
+            if b"filename=" not in head:
+                continue
+            if content.endswith(b"\r\n"):
+                content = content[:-2]
+            filename = ""
+            m = re.search(rb'filename="([^"]*)"', head)
+            if m:
+                try:
+                    filename = m.group(1).decode("utf-8", "ignore")
+                except Exception:
+                    filename = ""
+            return filename, content
+        return "", b""
+
+    @staticmethod
     def _parse_form_field(body, boundary, field_name):
         """Return the value of a non-file text field, or '' if absent."""
         delimiter = ("--" + boundary).encode("utf-8")
@@ -2860,6 +2917,8 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
             return self._handle_admin_ads_config_post()
         if path == "/api/admin/cos_config":
             return self._handle_admin_cos_config_post()
+        if path == "/api/admin/ads/upload":
+            return self._handle_admin_ads_upload()
         if path == "/api/cos/preview":
             return self._handle_cos_preview()
         if path == "/api/cos/import":
@@ -3374,6 +3433,110 @@ class BHVideoHandler(SimpleHTTPRequestHandler):
         self._send_json(
             HTTPStatus.OK,
             {"ok": True, "config": _mask_cos_config_for_display(cleaned)},
+        )
+
+    def _handle_admin_ads_upload(self):
+        """
+        POST /api/admin/ads/upload — multipart/form-data upload (field
+        name doesn't matter, the first file part is used) of ONE ad
+        creative (image or video).
+
+        The raw bytes go straight to the configured COS bucket under
+        `AD/<fresh sub-folder>/<sanitised filename>` — every upload
+        gets its own sub-folder so two creatives can share a filename
+        without colliding or overwriting each other. The response's
+        `url` is built with the same `_build_object_url` logic used
+        everywhere else (CDN domain if configured, else public/signed
+        COS URL per `cos_config.json`), so the admin UI can drop it
+        straight into a pool item's `mediaUrl` field.
+        """
+        ok, err = self._auth_admin()
+        if not ok:
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+
+        ctype = self.headers.get("Content-Type") or ""
+        if "multipart/form-data" not in ctype:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST, "expected multipart/form-data upload"
+            )
+            return
+        try:
+            boundary = ctype.split("boundary=", 1)[1].strip().strip('"')
+        except (IndexError, ValueError):
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST, "missing multipart boundary"
+            )
+            return
+
+        try:
+            raw_body = self._read_body_bytes(MAX_AD_UPLOAD_BYTES + 4096)
+        except Exception:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "empty or oversized upload（最大 %d MB）"
+                % (MAX_AD_UPLOAD_BYTES // (1024 * 1024)),
+            )
+            return
+
+        filename, file_bytes = self._extract_first_file_with_name(raw_body, boundary)
+        if not file_bytes:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, "no file found in upload")
+            return
+
+        ext = os.path.splitext(filename or "")[1].lower()
+        if ext in VIDEO_EXTS:
+            kind = "video"
+        elif ext in IMAGE_EXTS:
+            kind = "image"
+        else:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "不支持的文件类型: %s（支持 %s）"
+                % (ext or "(无扩展名)", ", ".join(VIDEO_EXTS + IMAGE_EXTS)),
+            )
+            return
+
+        client, cfg, err = _get_cos_client()
+        if err:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, err)
+            return
+
+        safe_name = _sanitize_upload_filename(filename) or ("file" + ext)
+        if not safe_name.lower().endswith(ext):
+            safe_name += ext
+        # Fresh sub-folder per upload: AD/<day>-<random>/<filename>.
+        subfolder = _today_str().replace("-", "") + "-" + secrets.token_hex(4)
+        key = "%s/%s/%s" % (AD_UPLOAD_COS_PREFIX, subfolder, safe_name)
+
+        content_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        try:
+            client.put_object(
+                Bucket=cfg["bucket"],
+                Body=file_bytes,
+                Key=key,
+                ContentType=content_type,
+            )
+        except Exception as e:
+            self._send_error_json(HTTPStatus.BAD_GATEWAY, "上传到 COS 失败: %s" % e)
+            return
+
+        try:
+            url = _build_object_url(client, cfg, key)
+        except Exception as e:
+            self._send_error_json(HTTPStatus.BAD_GATEWAY, "生成访问链接失败: %s" % e)
+            return
+
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "url": url,
+                "key": key,
+                "type": kind,
+                "size": len(file_bytes),
+                "filename": safe_name,
+            },
         )
 
     # ---- /api/cos/preview POST -------------------------------------------
