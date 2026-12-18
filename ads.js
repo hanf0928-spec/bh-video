@@ -763,14 +763,27 @@
       });
   }
 
+  // Guards against stacking a SECOND pre-roll overlay on top of one
+  // that's already showing. Multiple independent triggers can fire
+  // back-to-back (e.g. the per-series AND cross-series episode
+  // counters both crossing their threshold on the same open, or the
+  // visitor swiping fast enough to fire two episode-open callbacks
+  // before the first ad finishes) — only the FIRST call actually
+  // builds an overlay; any call that arrives while one is still open
+  // just rides along on that same promise instead of popping a
+  // second ad on top of it.
+  let preRollInFlight = null;
+
   /**
    * Show a full-screen pre-roll ad (image or video), after picking one
    * creative from the pool (see `pickPrerollAd`). Resolves (true) when
    * the ad finishes OR user skips. Resolves (false) if there's no ad
-   * to show.
+   * to show. Safe to call while another call is still pending — see
+   * `preRollInFlight` above.
    */
   function playPreRoll() {
-    return pickPrerollAd().then(function (ad) {
+    if (preRollInFlight) return preRollInFlight;
+    const run = pickPrerollAd().then(function (ad) {
       return new Promise((resolve) => {
         if (!ad || !ad.mediaUrl) {
           resolve(false);
@@ -933,6 +946,11 @@
         }
       });
     });
+    preRollInFlight = run.then(
+      function (v) { preRollInFlight = null; return v; },
+      function (e) { preRollInFlight = null; throw e; }
+    );
+    return preRollInFlight;
   }
 
   /* ---------- Boot ---------- */
