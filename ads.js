@@ -30,20 +30,21 @@
 
   Pre-roll TRIGGER rule — i.e. "should an ad play before this
   episode at all" (separate from "which ad", above). Defaults:
-  firstAfterEpisodes=5, everySeries=3:
-    Phase 1 — No ad has ever fired yet:
-      • Episodes #1..#5 of the FIRST series the viewer watches
-        are ad-free.
-      • Opening episode #6 (or later) of that same series triggers
-        the FIRST ad — whether the viewer got there by playing
-        through sequentially OR by actively jumping straight to it
-        (episode picker / deep link). The trigger is the EPISODE
-        NUMBER reached, not how many episodes were opened along the
-        way, so skipping ahead past the threshold still fires the ad.
-    Phase 2 — The first ad has already fired:
-      • Every `everySeries` NEW series opens triggers an ad.
-      • Switching episodes within the same series never triggers
-        an ad in phase 2.
+  firstAfterEpisodes=5, everySeries=3. Applied INDEPENDENTLY to
+  EVERY work (series) the viewer opens — not just the first one:
+    • Opening episode #5 of ANY series fires an ad.
+    • Every 3 episodes after that (episode #8, #11, #14, …) fires
+      another ad, for that SAME series.
+    • The trigger is the EPISODE NUMBER reached, not how many
+      episodes were opened along the way: jumping straight from
+      episode 1 to episode 12 (episode picker / deep link) still
+      fires exactly one ad (picking up at whichever breakpoint —
+      5/8/11 — was most recently crossed), and jumping backwards
+      never re-fires an already-passed breakpoint.
+    • Progress is tracked PER series (localStorage), so switching
+      to a different work does not reset or share progress with
+      any other work — each one independently starts counting from
+      episode 1 again.
     The ad overlay stays for `skipAfter` seconds, then the
     close/skip button becomes enabled.
 
@@ -55,11 +56,11 @@
       (swiping past it counts once, same one-shot gate as its
       "open" telemetry), a dedicated counter advances.
     • Once it reaches `everySeries` (the SAME admin-configured
-      threshold Phase 2 uses), a pre-roll ad fires and the counter
-      resets — independent of whether Phase 1/2's own state has
-      fired an ad yet, since swiping artwork-to-artwork is not the
-      same signal as "watched N episodes deep" or "opened N series
-      in the player".
+      interval the per-episode rule above uses), a pre-roll ad
+      fires and the counter resets — independent of the per-series
+      episode progress above, since swiping artwork-to-artwork is
+      not the same signal as "watched N episodes deep into one
+      work".
 
   Configuration source
   --------------------
@@ -243,11 +244,18 @@
       });
   }
 
-  // Storage keys. Bumping the version suffix wipes any state users
-  // might carry from the older per-episode counter rule so they land
-  // on the new (series-based) schedule cleanly.
-  const STATE_KEY = "bhv.adState.v2";
+  // Storage keys. Bumping a version suffix wipes any state users
+  // might carry from an older counter rule so they land on the
+  // current schedule cleanly instead of mixing old/new semantics.
+  const STATE_KEY = "bhv.adState.v3";
+  const SERIES_STATE_KEY = "bhv.adSeriesState.v1";
   const LAST_EP_KEY = "bhv.adLastEpisodeKey";
+  // Safety cap on how many series' progress we keep in localStorage —
+  // a visitor who opens thousands of different works over time
+  // shouldn't grow this file without bound. Oldest entries (by
+  // insertion order, which plain-object key order preserves for
+  // string keys) are evicted first.
+  const MAX_SERIES_TRACKED = 300;
 
   /**
    * Attach a countdown onto a banner/pre-roll close button. For the
@@ -299,24 +307,9 @@
   /**
    * Persisted state shape (localStorage, JSON-encoded):
    *   {
-   *     firstAdFired:        bool,      // has the first ad ever fired?
-   *     firstSeriesId:       string,    // series the user is building
-   *                                     // the phase-1 count against
-   *     firstSeriesMaxEp:    number,    // highest episode NUMBER opened
-   *                                     // so far in that series (phase 1
-   *                                     // fires once this crosses the
-   *                                     // configured threshold — reached
-   *                                     // by sequential play OR an active
-   *                                     // jump straight to it)
-   *     lastSeriesId:        string,    // last series we've seen an
-   *                                     // episode of (phase 2 series-
-   *                                     // change detection)
-   *     seriesSinceLastAd:   number,    // # of NEW series opened since
-   *                                     // the last ad (phase 2)
    *     homeSwitchCount:     number,    // # of NEW series cards swiped
    *                                     // past on the home feed since
    *                                     // the last home-triggered ad
-   *                                     // (independent of phase 1/2)
    *   }
    */
   function readState() {
@@ -326,11 +319,6 @@
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") return newState();
       return {
-        firstAdFired: !!parsed.firstAdFired,
-        firstSeriesId: String(parsed.firstSeriesId || ""),
-        firstSeriesMaxEp: Math.max(0, Number(parsed.firstSeriesMaxEp) || 0),
-        lastSeriesId: String(parsed.lastSeriesId || ""),
-        seriesSinceLastAd: Math.max(0, Number(parsed.seriesSinceLastAd) || 0),
         homeSwitchCount: Math.max(0, Number(parsed.homeSwitchCount) || 0),
       };
     } catch (_) {
@@ -339,11 +327,6 @@
   }
   function newState() {
     return {
-      firstAdFired: false,
-      firstSeriesId: "",
-      firstSeriesMaxEp: 0,
-      lastSeriesId: "",
-      seriesSinceLastAd: 0,
       homeSwitchCount: 0,
     };
   }
@@ -368,86 +351,83 @@
   }
 
   /**
+   * Per-series pre-roll progress (localStorage, JSON-encoded):
+   *   { [seriesId]: number }
+   * Value = the highest episode "breakpoint" (5, 8, 11, … for the
+   * defaults) for which an ad has already fired in that series.
+   */
+  function readSeriesState() {
+    try {
+      const raw = localStorage.getItem(SERIES_STATE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+  function writeSeriesState(st) {
+    try {
+      const keys = Object.keys(st);
+      if (keys.length > MAX_SERIES_TRACKED) {
+        keys.slice(0, keys.length - MAX_SERIES_TRACKED).forEach(function (k) {
+          delete st[k];
+        });
+      }
+      localStorage.setItem(SERIES_STATE_KEY, JSON.stringify(st));
+    } catch (_) {
+      /* storage disabled — ignore */
+    }
+  }
+
+  /**
    * Called by player.js every time a new episode is opened. Decides
    * whether a pre-roll ad should play BEFORE this episode and
-   * atomically updates the persisted state.
+   * atomically updates that series' persisted progress.
    *
-   * Rule (defaults: firstAfterEpisodes=5, everySeries=3):
-   *
-   *   PHASE 1 — No ad has ever fired yet.
-   *     • We track the highest EPISODE NUMBER opened so far inside
-   *       the FIRST series the user opens (`firstSeriesMaxEp`).
-   *     • Episodes #1..#5 of that series → no ad.
-   *     • Opening episode #6 (or any later one) triggers the first
-   *       ad — whether the viewer reached it by playing through
-   *       sequentially OR by actively jumping straight to it via the
-   *       episode picker. Only the episode NUMBER matters, not how
-   *       many episodes were opened on the way there.
-   *     • If the user bounces to a different series before hitting
-   *       episode 6, we RESET the tally against the new series — in
-   *       other words, phase 1's rule is really "once some series'
-   *       opened episode number crosses 5, show the ad".
-   *
-   *   PHASE 2 — The first ad has fired.
-   *     • We count new series the user opens (one unit per switch).
-   *     • Every `everySeries` series opens → trigger an ad.
-   *     • Switching between episodes within the same series does
-   *       NOT advance the counter.
+   * Rule (defaults: firstAfterEpisodes=5, everySeries=3), applied
+   * independently to EVERY series:
+   *   • Opening episode #5 (>= firstAfterEpisodes) fires an ad.
+   *   • Every `everySeries` episodes after that (#8, #11, #14, …)
+   *     fires another ad.
+   *   • Computed as "the highest breakpoint at or below the opened
+   *     episode number" vs. "the highest breakpoint already fired
+   *     for this series" — so a direct jump ahead (episode picker /
+   *     deep link) still fires exactly once for whichever breakpoint
+   *     it lands past, and jumping backwards to an already-passed
+   *     breakpoint never re-fires it.
    *
    * Returns `true` if the pre-roll should play BEFORE this episode.
    */
   function notifyEpisodeOpen(seriesId, epNum) {
     if (!seriesId || !epNum) return false;
     const key = seriesId + ":" + epNum;
-    // Same episode reload — don't advance any counter, don't re-fire.
+    // Same episode reload — don't re-fire.
     if (readLastKey() === key) return false;
     writeLastKey(key);
 
     const cfg = AD_CONFIG.preRoll;
     if (!cfg || !cfg.enabled) return false;
 
-    const firstAfter = Math.max(0, Number(cfg.firstAfterEpisodes) || 0);
+    const firstAt = Math.max(1, Number(cfg.firstAfterEpisodes) || 1);
     const everyN = Math.max(1, Number(cfg.everySeries) || 1);
 
-    const st = readState();
-    let fireAd = false;
+    if (epNum < firstAt) return false;
 
-    if (!st.firstAdFired) {
-      // -------- PHASE 1 ---------
-      if (st.firstSeriesId !== seriesId) {
-        // User switched to a new series before hitting the threshold —
-        // start tracking the new one from scratch.
-        st.firstSeriesId = seriesId;
-        st.firstSeriesMaxEp = 0;
-      }
-      if (epNum > st.firstSeriesMaxEp) st.firstSeriesMaxEp = epNum;
-      // Episode (firstAfter + 1) is the one that triggers the ad:
-      //   • firstAfter=5 → opening episode 6 (sequentially or via a
-      //     direct jump that skips 1..5) triggers.
-      if (epNum > firstAfter) {
-        fireAd = true;
-        st.firstAdFired = true;
-        // Prime phase-2 counters so the next ad doesn't fire until N
-        // *new* series after this one.
-        st.lastSeriesId = seriesId;
-        st.seriesSinceLastAd = 0;
-      }
-    } else {
-      // -------- PHASE 2 ---------
-      if (st.lastSeriesId !== seriesId) {
-        // User crossed into a brand-new series.
-        st.lastSeriesId = seriesId;
-        st.seriesSinceLastAd += 1;
-        if (st.seriesSinceLastAd >= everyN) {
-          fireAd = true;
-          st.seriesSinceLastAd = 0;
-        }
-      }
-      // else: still inside the current series → no advance, no ad.
-    }
+    // Largest breakpoint <= epNum, e.g. firstAt=5, everyN=3:
+    //   epNum=5..7  → 5
+    //   epNum=8..10 → 8
+    //   epNum=11..13→ 11
+    const stepsPast = Math.floor((epNum - firstAt) / everyN);
+    const breakpoint = firstAt + stepsPast * everyN;
 
-    writeState(st);
-    return fireAd;
+    const seriesState = readSeriesState();
+    const lastFired = Number(seriesState[seriesId]) || 0;
+    if (breakpoint <= lastFired) return false;
+
+    seriesState[seriesId] = breakpoint;
+    writeSeriesState(seriesState);
+    return true;
   }
 
   /**
@@ -480,14 +460,16 @@
     return fireAd;
   }
 
-  /** Current debug snapshot of the ad state. */
+  /** Current debug snapshot of the ad state (home counter + per-series
+   *  episode progress). */
   function episodeCount() {
-    return readState();
+    return { home: readState(), series: readSeriesState() };
   }
 
   /** Dev helper — manually reset all ad-rule bookkeeping. */
   function resetCounter() {
     writeState(newState());
+    try { localStorage.removeItem(SERIES_STATE_KEY); } catch (_) {}
     writeLastKey("");
   }
 

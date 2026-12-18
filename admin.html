@@ -447,7 +447,7 @@
           <span class="admin-muted">规范：全屏展示 · 关闭倒计时 0–60s · 每次随机播放一条，每日展示次数均衡</span>
         </div>
         <p class="admin-muted upload-hint">
-          「每隔 N 部新剧展示一次」同时适用于：① 播放页切换到新剧集 ② 首页上下滑动切换到新作品（两者各自独立计数，互不影响）。
+          「首次展示」「之后每隔」两个参数对<strong>每一部作品独立生效</strong>：播放页选集时，固定第 N1 集弹出首条插播广告，之后每隔 N2 集再弹一次（例如默认 5、3 → 第 5、8、11、14…集各弹一次）；同一数字 N2 也用于首页上下滑动切换新作品的独立计数（每隔 N2 部新作品弹一次，与播放页选集互不影响）。
         </p>
         <div class="form-grid">
           <label class="admin-check">
@@ -458,11 +458,11 @@
             <input id="adPrerollSkipAfter" type="number" min="0" max="60" />
           </label>
           <label class="form-field">
-            <span>首次展示：免广告集数（仅播放页）</span>
+            <span>首次展示：第 N 集起（每部作品独立计算）</span>
             <input id="adPrerollFirstAfterEpisodes" type="number" min="0" max="100" />
           </label>
           <label class="form-field">
-            <span>之后：每隔 N 部新剧展示一次</span>
+            <span>之后：每隔 N 集 / N 部新作品再展示一次</span>
             <input id="adPrerollEverySeries" type="number" min="1" max="100" />
           </label>
           <label class="form-field">
