@@ -34,7 +34,12 @@
     Phase 1 — No ad has ever fired yet:
       • Episodes #1..#5 of the FIRST series the viewer watches
         are ad-free.
-      • Episode #6 of that same series triggers the FIRST ad.
+      • Opening episode #6 (or later) of that same series triggers
+        the FIRST ad — whether the viewer got there by playing
+        through sequentially OR by actively jumping straight to it
+        (episode picker / deep link). The trigger is the EPISODE
+        NUMBER reached, not how many episodes were opened along the
+        way, so skipping ahead past the threshold still fires the ad.
     Phase 2 — The first ad has already fired:
       • Every `everySeries` NEW series opens triggers an ad.
       • Switching episodes within the same series never triggers
@@ -283,8 +288,12 @@
    *     firstAdFired:        bool,      // has the first ad ever fired?
    *     firstSeriesId:       string,    // series the user is building
    *                                     // the phase-1 count against
-   *     firstSeriesEpisodes: number,    // # of DISTINCT episodes watched
-   *                                     // in that series
+   *     firstSeriesMaxEp:    number,    // highest episode NUMBER opened
+   *                                     // so far in that series (phase 1
+   *                                     // fires once this crosses the
+   *                                     // configured threshold — reached
+   *                                     // by sequential play OR an active
+   *                                     // jump straight to it)
    *     lastSeriesId:        string,    // last series we've seen an
    *                                     // episode of (phase 2 series-
    *                                     // change detection)
@@ -301,7 +310,7 @@
       return {
         firstAdFired: !!parsed.firstAdFired,
         firstSeriesId: String(parsed.firstSeriesId || ""),
-        firstSeriesEpisodes: Math.max(0, Number(parsed.firstSeriesEpisodes) || 0),
+        firstSeriesMaxEp: Math.max(0, Number(parsed.firstSeriesMaxEp) || 0),
         lastSeriesId: String(parsed.lastSeriesId || ""),
         seriesSinceLastAd: Math.max(0, Number(parsed.seriesSinceLastAd) || 0),
       };
@@ -313,7 +322,7 @@
     return {
       firstAdFired: false,
       firstSeriesId: "",
-      firstSeriesEpisodes: 0,
+      firstSeriesMaxEp: 0,
       lastSeriesId: "",
       seriesSinceLastAd: 0,
     };
@@ -346,15 +355,18 @@
    * Rule (defaults: firstAfterEpisodes=5, everySeries=3):
    *
    *   PHASE 1 — No ad has ever fired yet.
-   *     • We tally DISTINCT episodes watched inside the FIRST series
-   *       the user opens.
-   *     • Episode #1..#5 of that series → no ad.
-   *     • Episode #6 (i.e. right after they've "finished 5 episodes")
-   *       → trigger the first ad.
+   *     • We track the highest EPISODE NUMBER opened so far inside
+   *       the FIRST series the user opens (`firstSeriesMaxEp`).
+   *     • Episodes #1..#5 of that series → no ad.
+   *     • Opening episode #6 (or any later one) triggers the first
+   *       ad — whether the viewer reached it by playing through
+   *       sequentially OR by actively jumping straight to it via the
+   *       episode picker. Only the episode NUMBER matters, not how
+   *       many episodes were opened on the way there.
    *     • If the user bounces to a different series before hitting
    *       episode 6, we RESET the tally against the new series — in
-   *       other words, phase 1's rule is really "once some series
-   *       crosses 5 completed episodes, show the ad".
+   *       other words, phase 1's rule is really "once some series'
+   *       opened episode number crosses 5, show the ad".
    *
    *   PHASE 2 — The first ad has fired.
    *     • We count new series the user opens (one unit per switch).
@@ -386,15 +398,13 @@
         // User switched to a new series before hitting the threshold —
         // start tracking the new one from scratch.
         st.firstSeriesId = seriesId;
-        st.firstSeriesEpisodes = 1;
-      } else {
-        st.firstSeriesEpisodes += 1;
+        st.firstSeriesMaxEp = 0;
       }
+      if (epNum > st.firstSeriesMaxEp) st.firstSeriesMaxEp = epNum;
       // Episode (firstAfter + 1) is the one that triggers the ad:
-      //   • firstAfter=5 → episode 6 triggers.
-      // "Episode" here = "the Nth DISTINCT episode of this series
-      // we've seen", not necessarily ep.ep (user could skip around).
-      if (st.firstSeriesEpisodes > firstAfter) {
+      //   • firstAfter=5 → opening episode 6 (sequentially or via a
+      //     direct jump that skips 1..5) triggers.
+      if (epNum > firstAfter) {
         fireAd = true;
         st.firstAdFired = true;
         // Prime phase-2 counters so the next ad doesn't fire until N
