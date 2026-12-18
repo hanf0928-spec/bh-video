@@ -522,11 +522,15 @@
 
   /* ---------- Fullscreen toggle ----------
      Requests native fullscreen on the whole episode card (not just the
-     <video>) so the like/share/episode-picker rail and the info panel
-     stay visible/usable while fullscreen. Vendor-prefixed fallbacks
-     cover older Safari/Firefox; iOS Safari (which does not support
-     Fullscreen API on arbitrary elements) falls back to the video's
-     own native fullscreen takeover via `webkitEnterFullscreen`. */
+     <video>) so our own fullscreen button keeps working as the exit
+     control while fullscreen (everything else — back chip, like/
+     share/episode-picker, title/info — is hidden via setChromeHidden,
+     but the fullscreen button itself is deliberately excluded from
+     that so there's always a way to exit; see styles.css). Vendor-
+     prefixed fallbacks cover older Safari/Firefox; iOS Safari (which
+     does not support Fullscreen API on arbitrary elements) falls back
+     to the video's own native fullscreen takeover via
+     `webkitEnterFullscreen`, which has its own system exit control. */
   function getFullscreenElement() {
     return (
       document.fullscreenElement ||
