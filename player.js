@@ -521,16 +521,25 @@
   }
 
   /* ---------- Fullscreen toggle ----------
-     Requests native fullscreen on the whole episode card (not just the
-     <video>) so our own fullscreen button keeps working as the exit
-     control while fullscreen (everything else — back chip, like/
-     share/episode-picker, title/info — is hidden via setChromeHidden,
-     but the fullscreen button itself is deliberately excluded from
-     that so there's always a way to exit; see styles.css). Vendor-
+     Requests native fullscreen on the WHOLE SCROLL-SNAP FEED
+     CONTAINER (`feedEl`), not the individual episode card — the
+     Fullscreen API only renders the requested element (and its
+     descendants), so fullscreening a single `.feed-item` card would
+     take every OTHER card out of the rendered subtree and make
+     swiping up/down to the next/prev episode impossible while
+     fullscreen. Fullscreening the whole feed keeps every card (and
+     the scroll-snap gesture that switches between them) intact.
+     Our own fullscreen button keeps working as the exit control
+     while fullscreen (everything else — back chip, like/share/
+     episode-picker, title/info — is hidden via setChromeHidden, but
+     the fullscreen button itself is deliberately excluded from that
+     so there's always a way to exit; see styles.css). Vendor-
      prefixed fallbacks cover older Safari/Firefox; iOS Safari (which
      does not support Fullscreen API on arbitrary elements) falls back
      to the video's own native fullscreen takeover via
-     `webkitEnterFullscreen`, which has its own system exit control. */
+     `webkitEnterFullscreen`, which has its own system exit control —
+     swiping is unavailable in that fallback path since the OS owns
+     the fullscreen surface, not us. */
   function getFullscreenElement() {
     return (
       document.fullscreenElement ||
@@ -573,26 +582,27 @@
       exitFullscreen();
       return;
     }
-    const ok = requestFullscreen(item);
+    const ok = requestFullscreen(feedEl);
     if (!ok && video && typeof video.webkitEnterFullscreen === "function") {
       // iOS Safari: only the <video> element itself supports a native
       // fullscreen takeover; our custom rail/info overlay is hidden
       // while it's active, but playback + the system's own controls
-      // still work normally.
+      // still work normally. Swiping between episodes is unavailable
+      // here since the OS — not our scroll-snap feed — owns the
+      // fullscreen surface.
       try { video.webkitEnterFullscreen(); } catch (_) {}
     }
   }
 
   /** Reflect the current fullscreen state onto every fullscreen button
-   *  (icon swap + aria-label); only the card that's actually fullscreen
-   *  shows the "exit" state. Also hides the title/floating-button
-   *  chrome while fullscreen is active, restoring it on exit. */
+   *  (icon swap + aria-label) — since the WHOLE feed goes fullscreen
+   *  together (see toggleFullscreen above), every card's button shows
+   *  the same "exit" state at once. Also hides the title/floating-
+   *  button chrome while fullscreen is active, restoring it on exit. */
   function updateFullscreenButtons() {
-    const activeEl = getFullscreenElement();
-    setChromeHidden(!!activeEl);
+    const isFs = !!getFullscreenElement();
+    setChromeHidden(isFs);
     document.querySelectorAll(".feed-fullscreen").forEach((btn) => {
-      const item = btn.closest(".feed-item");
-      const isFs = !!activeEl && item === activeEl;
       btn.classList.toggle("is-fullscreen", isFs);
       const label = isFs ? t("player.exitFullscreen") : t("player.fullscreen");
       btn.setAttribute("aria-label", label);

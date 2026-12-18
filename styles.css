@@ -1693,7 +1693,9 @@ body.feed-page .feed-tap-catcher {
 
 /* ---- Fullscreen button ----
    Two <path>s share one <svg>; only one is shown at a time depending
-   on whether THIS card is the one currently in native fullscreen. */
+   on whether the feed is currently in native fullscreen (the WHOLE
+   feed goes fullscreen together, so every card's button is in sync;
+   see player.js toggleFullscreen/updateFullscreenButtons). */
 .feed-fullscreen .fs-icon-collapse {
   display: none;
 }
