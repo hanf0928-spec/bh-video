@@ -48,22 +48,6 @@
     The ad overlay stays for `skipAfter` seconds, then the
     close/skip button becomes enabled.
 
-  Cross-series TOTAL-plays TRIGGER rule — a SECOND, independent
-  check that runs alongside the per-series rule above on every
-  player-page episode open, counting total episodes watched on the
-  player page REGARDLESS of which work they belong to:
-    • Covers every way an episode becomes active in the player's
-      vertical feed — swiping up/down, auto-advancing after an
-      episode finishes, and jumping via the episode picker — since
-      all three funnel through the same "episode opened" callback.
-    • The 5th episode opened overall (any mix of series) fires an
-      ad; every 3 more after that (the 8th, 11th, 14th, …) fires
-      again. Uses the SAME firstAfterEpisodes/everySeries numbers
-      as the per-series rule, but as a plain running total that
-      never resets per series.
-    • If this rule and the per-series rule both want to fire on the
-      same episode open, only ONE ad plays (no double pre-roll).
-
   Home-feed TRIGGER rule — separate, independent counter so a
   visitor who only ever swipes through the home page (never opens
   the full player) still sees ads, not just people who watch
@@ -265,7 +249,6 @@
   // current schedule cleanly instead of mixing old/new semantics.
   const STATE_KEY = "bhv.adState.v3";
   const SERIES_STATE_KEY = "bhv.adSeriesState.v1";
-  const GLOBAL_EP_KEY = "bhv.adGlobalEpCount.v1";
   const LAST_EP_KEY = "bhv.adLastEpisodeKey";
   // Safety cap on how many series' progress we keep in localStorage —
   // a visitor who opens thousands of different works over time
@@ -397,57 +380,32 @@
     }
   }
 
-  /** Running total of player-page episode opens, across every series
-   *  (see module header "Cross-series TOTAL-plays TRIGGER rule"). */
-  function readGlobalEpCount() {
-    try {
-      return Math.max(0, Number(localStorage.getItem(GLOBAL_EP_KEY)) || 0);
-    } catch (_) {
-      return 0;
-    }
-  }
-  function writeGlobalEpCount(n) {
-    try {
-      localStorage.setItem(GLOBAL_EP_KEY, String(n));
-    } catch (_) {
-      /* storage disabled — ignore */
-    }
-  }
-
   /**
    * Called by player.js every time a new episode is opened — covers
    * every way that happens (swipe up/down, auto-advance after an
    * episode ends, episode picker jump), since they all funnel
    * through the same "episode activated" callback. Decides whether a
    * pre-roll ad should play BEFORE this episode and atomically
-   * updates BOTH counters below (even if only one of them actually
-   * fires), then returns `true` if EITHER one wants to show an ad —
-   * only one pre-roll ever plays even if both fire on the same open.
+   * updates that series' persisted progress.
    *
-   * 1) PER-SERIES rule (defaults: firstAfterEpisodes=5, everySeries=3),
-   *    applied independently to EVERY series:
-   *      • Opening episode #5 (>= firstAfterEpisodes) fires an ad.
-   *      • Every `everySeries` episodes after that (#8, #11, #14, …)
-   *        fires another ad.
-   *      • Computed as "the highest breakpoint at or below the
-   *        opened episode number" vs. "the highest breakpoint
-   *        already fired for this series" — so a direct jump ahead
-   *        (episode picker / deep link) still fires exactly once for
-   *        whichever breakpoint it lands past, and jumping backwards
-   *        to an already-passed breakpoint never re-fires it.
-   *
-   * 2) CROSS-SERIES TOTAL rule (same two numbers, see module header
-   *    "Cross-series TOTAL-plays TRIGGER rule"): a plain running
-   *    count of episodes opened on the player page, summed across
-   *    EVERY series, that never resets — the 5th episode opened
-   *    overall fires an ad, then every 3 more (8th, 11th, …).
+   * Rule (defaults: firstAfterEpisodes=5, everySeries=3), applied
+   * independently to EVERY series:
+   *   • Opening episode #5 (>= firstAfterEpisodes) fires an ad.
+   *   • Every `everySeries` episodes after that (#8, #11, #14, …)
+   *     fires another ad.
+   *   • Computed as "the highest breakpoint at or below the opened
+   *     episode number" vs. "the highest breakpoint already fired
+   *     for this series" — so a direct jump ahead (episode picker /
+   *     deep link) still fires exactly once for whichever breakpoint
+   *     it lands past, and jumping backwards to an already-passed
+   *     breakpoint never re-fires it.
    *
    * Returns `true` if the pre-roll should play BEFORE this episode.
    */
   function notifyEpisodeOpen(seriesId, epNum) {
     if (!seriesId || !epNum) return false;
     const key = seriesId + ":" + epNum;
-    // Same episode reload — don't re-fire, don't advance either counter.
+    // Same episode reload — don't re-fire.
     if (readLastKey() === key) return false;
     writeLastKey(key);
 
@@ -457,32 +415,22 @@
     const firstAt = Math.max(1, Number(cfg.firstAfterEpisodes) || 1);
     const everyN = Math.max(1, Number(cfg.everySeries) || 1);
 
-    // -------- 1) Per-series breakpoint --------
-    let perSeriesFire = false;
-    if (epNum >= firstAt) {
-      // Largest breakpoint <= epNum, e.g. firstAt=5, everyN=3:
-      //   epNum=5..7  → 5
-      //   epNum=8..10 → 8
-      //   epNum=11..13→ 11
-      const stepsPast = Math.floor((epNum - firstAt) / everyN);
-      const breakpoint = firstAt + stepsPast * everyN;
+    if (epNum < firstAt) return false;
 
-      const seriesState = readSeriesState();
-      const lastFired = Number(seriesState[seriesId]) || 0;
-      if (breakpoint > lastFired) {
-        seriesState[seriesId] = breakpoint;
-        writeSeriesState(seriesState);
-        perSeriesFire = true;
-      }
-    }
+    // Largest breakpoint <= epNum, e.g. firstAt=5, everyN=3:
+    //   epNum=5..7  → 5
+    //   epNum=8..10 → 8
+    //   epNum=11..13→ 11
+    const stepsPast = Math.floor((epNum - firstAt) / everyN);
+    const breakpoint = firstAt + stepsPast * everyN;
 
-    // -------- 2) Cross-series running total --------
-    const total = readGlobalEpCount() + 1;
-    writeGlobalEpCount(total);
-    const globalFire =
-      total === firstAt || (total > firstAt && (total - firstAt) % everyN === 0);
+    const seriesState = readSeriesState();
+    const lastFired = Number(seriesState[seriesId]) || 0;
+    if (breakpoint <= lastFired) return false;
 
-    return perSeriesFire || globalFire;
+    seriesState[seriesId] = breakpoint;
+    writeSeriesState(seriesState);
+    return true;
   }
 
   /**
@@ -516,20 +464,15 @@
   }
 
   /** Current debug snapshot of the ad state (home counter + per-series
-   *  episode progress + cross-series running total). */
+   *  episode progress). */
   function episodeCount() {
-    return {
-      home: readState(),
-      series: readSeriesState(),
-      globalEpisodes: readGlobalEpCount(),
-    };
+    return { home: readState(), series: readSeriesState() };
   }
 
   /** Dev helper — manually reset all ad-rule bookkeeping. */
   function resetCounter() {
     writeState(newState());
     try { localStorage.removeItem(SERIES_STATE_KEY); } catch (_) {}
-    try { localStorage.removeItem(GLOBAL_EP_KEY); } catch (_) {}
     writeLastKey("");
   }
 
