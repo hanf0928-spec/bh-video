@@ -23,6 +23,7 @@
     top: "首部广告栏 (Top Banner)",
     preroll: "插播广告视频 (Pre-roll)",
     preroll_cta: "插播广告按钮 (CTA)",
+    splash: "首页弹窗广告 (Splash)",
   };
 
   const loginScreen = document.getElementById("loginScreen");
@@ -142,20 +143,27 @@
       firstAfterEpisodes: "adPrerollFirstAfterEpisodes",
       everySeries: "adPrerollEverySeries", label: "adPrerollLabel",
     },
+    splash: {
+      enabled: "adSplashEnabled", skipAfter: "adSplashSkipAfter",
+      duration: "adSplashDuration",
+    },
   };
   // Fields each POOL ITEM carries, keyed to the <template>'s data-f
   // attributes (see admin.html #adPoolItemTopTpl / #adPoolItemPrerollTpl).
   const AD_POOL_FIELDS = {
     topBanner: ["type", "mediaUrl", "clickUrl", "alt"],
     preRoll: ["type", "mediaUrl", "clickUrl", "fallbackImage"],
+    splash: ["type", "mediaUrl", "clickUrl"],
   };
   const AD_POOL_TEMPLATE_IDS = {
     topBanner: "adPoolItemTopTpl",
     preRoll: "adPoolItemPrerollTpl",
+    splash: "adPoolItemSplashTpl",
   };
   const AD_POOL_LIST_IDS = {
     topBanner: "adTopPoolList",
     preRoll: "adPrerollPoolList",
+    splash: "adSplashPoolList",
   };
   const adsCfgSaveBtn = document.getElementById("adsCfgSaveBtn");
   const adsCfgReloadBtn = document.getElementById("adsCfgReloadBtn");

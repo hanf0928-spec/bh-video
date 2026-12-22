@@ -92,6 +92,7 @@
   const AD_SPECS = {
     topBanner: { width: [320, 1920], height: [150, 300], skipAfter: [0, 30] },
     preRoll: { skipAfter: [0, 60] },
+    splash: { skipAfter: [0, 30], duration: [3, 60] },
   };
 
   // Fixed display time for an IMAGE creative in the top banner
@@ -159,6 +160,16 @@
         },
       ],
     },
+    // Home-page splash ad: full-screen popup shown once per browser
+    // session on the first home-page open. Close button unlocks after
+    // `skipAfter` seconds; the ad closes by itself after `duration`
+    // seconds. Off by default — enabled + filled from the admin panel.
+    splash: {
+      enabled: false,
+      skipAfter: 5,
+      duration: 10,
+      pool: [],
+    },
   };
 
   // Live, mutable config. Slots are updated in place (not reassigned)
@@ -205,6 +216,9 @@
     if (spec.skipAfter && incoming.skipAfter != null) {
       cur.skipAfter = clampNum(incoming.skipAfter, cur.skipAfter, spec.skipAfter);
     }
+    if (spec.duration && incoming.duration != null) {
+      cur.duration = clampNum(incoming.duration, cur.duration, spec.duration);
+    }
 
     if (slotName === "preRoll") {
       if (incoming.firstAfterEpisodes != null) {
@@ -235,7 +249,7 @@
       .then(function (data) {
         const cfg = data && data.config;
         if (!cfg || typeof cfg !== "object") return;
-        ["topBanner", "preRoll"].forEach(function (slot) {
+        ["topBanner", "preRoll", "splash"].forEach(function (slot) {
           mergeSlotConfig(slot, cfg[slot]);
         });
       })
@@ -495,7 +509,7 @@
   /**
    * Fire-and-forget telemetry — reports an ad impression / click to
    * the backend so the admin dashboard can aggregate CTRs.
-   * Known slots: top | preroll | preroll_cta.
+   * Known slots: top | preroll | preroll_cta | splash.
    */
   function trackAd(slot, event) {
     if (!slot || !event) return;
@@ -896,10 +910,153 @@
     return preRollInFlight;
   }
 
+  /* ---------- Home-page splash ad ---------- */
+
+  // sessionStorage flag: the splash pops at most once per browser
+  // session (first home-page open), not on every return to the feed.
+  const SPLASH_SHOWN_KEY = "bhv.splashShown.v1";
+
+  function splashAlreadyShown() {
+    try {
+      return sessionStorage.getItem(SPLASH_SHOWN_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markSplashShown() {
+    try {
+      sessionStorage.setItem(SPLASH_SHOWN_KEY, "1");
+    } catch (_) {
+      /* storage disabled — splash may show again on reload, harmless */
+    }
+  }
+
+  /**
+   * Full-screen splash ad on the home page (index.html only). Picks a
+   * random creative (image or muted autoplay video) from the splash
+   * pool. The close button is locked for `skipAfter` seconds, and the
+   * ad closes by itself after `duration` seconds.
+   */
+  function mountSplashAd() {
+    const body = document.body;
+    if (!body || !body.classList.contains("feed-page")) return;
+    const cfg = AD_CONFIG.splash;
+    if (!cfg || !cfg.enabled || !Array.isArray(cfg.pool) || !cfg.pool.length) {
+      return;
+    }
+    if (splashAlreadyShown()) return;
+    markSplashShown();
+
+    const ad = cfg.pool[Math.floor(Math.random() * cfg.pool.length)];
+    const skipAfter = Math.max(0, Number(cfg.skipAfter) || 0);
+    const duration = Math.max(skipAfter, Number(cfg.duration) || 10);
+
+    const overlay = createEl("div", "bhv-ad-splash", {
+      role: "dialog",
+      "aria-label": "Iklan",
+    });
+    const inner = createEl("div", "bhv-ad-splash-inner");
+
+    const isVideo = ad.type === "video";
+    let media;
+    if (isVideo) {
+      media = document.createElement("video");
+      media.src = ad.mediaUrl;
+      media.autoplay = true;
+      media.loop = true;
+      media.muted = true;
+      media.setAttribute("muted", "");
+      media.playsInline = true;
+      media.setAttribute("playsinline", "");
+      media.controls = false;
+    } else {
+      media = createEl("img", "", { src: ad.mediaUrl, alt: ad.alt || "Iklan" });
+    }
+    media.className = "bhv-ad-splash-media";
+    media.style.cursor = ad.clickUrl ? "pointer" : "default";
+    media.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (!ad.clickUrl) return;
+      trackAd("splash", "click");
+      openInNewTab(ad.clickUrl);
+    });
+
+    const tag = createEl("span", "bhv-ad-splash-tag");
+    tag.textContent = "Iklan";
+
+    const closeBtn = createEl("button", "bhv-ad-splash-close", {
+      type: "button",
+      "aria-label": "Tutup Iklan",
+    });
+
+    let elapsed = 0;
+    let tick = null;
+    let closed = false;
+
+    function renderCloseBtn() {
+      const left = duration - elapsed;
+      if (elapsed < skipAfter) {
+        closeBtn.disabled = true;
+        closeBtn.textContent = "Tutup dalam " + (skipAfter - elapsed) + "s";
+      } else {
+        closeBtn.disabled = false;
+        closeBtn.textContent = "Tutup × " + left + "s";
+      }
+    }
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      if (tick) {
+        clearInterval(tick);
+        tick = null;
+      }
+      if (isVideo) {
+        try { media.pause(); } catch (_) {}
+      }
+      try { overlay.remove(); } catch (_) {}
+    }
+
+    closeBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (!closeBtn.disabled) close();
+    });
+
+    // A creative that fails to load has nothing to show — close
+    // straight away rather than holding a blank overlay for 10s.
+    media.addEventListener("error", close);
+
+    renderCloseBtn();
+    tick = setInterval(function () {
+      elapsed += 1;
+      if (elapsed >= duration) {
+        close();
+        return;
+      }
+      renderCloseBtn();
+    }, 1000);
+
+    inner.appendChild(media);
+    inner.appendChild(tag);
+    inner.appendChild(closeBtn);
+    overlay.appendChild(inner);
+    body.appendChild(overlay);
+    trackAd("splash", "impression");
+
+    if (isVideo) {
+      const p = media.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    }
+  }
+
   /* ---------- Boot ---------- */
 
   function boot() {
-    loadServerConfig().then(mountStaticAds);
+    loadServerConfig().then(function () {
+      mountStaticAds();
+      mountSplashAd();
+    });
   }
 
   if (document.readyState === "loading") {

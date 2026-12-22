@@ -118,12 +118,12 @@ ADMIN_TOKEN_TTL = 60 * 60 * 8  # 8 hours
 # entirely (no config, no rendering) — these two names are retained
 # here ONLY as a compat shim for stale cached clients, see
 # AD_ACTIVE_SLOTS below for what's actually live.
-AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta")
+AD_SLOTS = ("top", "bottom", "float", "preroll", "preroll_cta", "splash")
 # Slots that are actually LIVE on the site (ads.js currently renders only
 # these). Only active slots are counted and reported on the dashboard —
 # bottom/float were retired, so their rows are dropped instead of
 # lingering in the table with stale numbers forever.
-AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta")
+AD_ACTIVE_SLOTS = ("top", "preroll", "preroll_cta", "splash")
 AD_EVENTS = ("impression", "click")
 
 # Size / duration spec per ad slot (mirrors AD_SPECS in ads.js). These
@@ -135,6 +135,9 @@ AD_EVENTS = ("impression", "click")
 AD_SPECS = {
     "topBanner": {"width": (320, 1920), "height": (150, 300), "skipAfter": (0, 30)},
     "preRoll": {"skipAfter": (0, 60)},
+    # Home-page splash ad: `skipAfter` = seconds before the close button
+    # unlocks, `duration` = seconds before the ad closes by itself.
+    "splash": {"skipAfter": (0, 30), "duration": (3, 60)},
 }
 
 # Max creatives an admin may stuff into one slot's ad pool.
@@ -189,6 +192,16 @@ DEFAULT_ADS_CONFIG = {
                 "fallbackImage": "https://picsum.photos/seed/bh-preroll-ad/960/540",
             },
         ],
+    },
+    # Home-page splash ad, shown once per browser session when the home
+    # page is opened (ads.js mountSplashAd). Off by default with an empty
+    # pool so adding this slot never pops a placeholder ad on a live
+    # site — the admin enables it after adding real creatives.
+    "splash": {
+        "enabled": False,
+        "skipAfter": 5,
+        "duration": 10,
+        "pool": [],
     },
 }
 
@@ -815,6 +828,11 @@ def _validate_ads_slot(slot_name, incoming, existing):
         cleaned["skipAfter"] = _clamp_int(
             incoming.get("skipAfter"), existing.get("skipAfter"), lo, hi
         )
+    if "duration" in spec and incoming.get("duration") not in (None, ""):
+        lo, hi = spec["duration"]
+        cleaned["duration"] = _clamp_int(
+            incoming.get("duration"), existing.get("duration"), lo, hi
+        )
 
     if slot_name == "preRoll":
         if "label" in incoming:
@@ -866,7 +884,12 @@ def _save_ads_config(payload):
         for slot in DEFAULT_ADS_CONFIG:
             result = _validate_ads_slot(slot, payload.get(slot), existing[slot])
             if result is None:
-                return None, "启用「%s」时广告池不能为空，请至少添加一个素材" % slot
+                label = {
+                    "topBanner": "顶部广告",
+                    "preRoll": "插播广告",
+                    "splash": "首页弹窗广告",
+                }.get(slot, slot)
+                return None, "启用「%s」时广告池不能为空，请至少添加一个素材" % label
             cleaned[slot] = result
 
         tmp_path = ADS_CONFIG_FILE + ".tmp"

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BH Video — 后台管理</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ff2d55'/%3E%3Cpolygon points='24,18 48,32 24,46' fill='%23fff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=20261048" />
+  <link rel="stylesheet" href="styles.css?v=20261049" />
   <link rel="stylesheet" href="admin.css?v=20261222" />
 </head>
 <body class="admin-page">
@@ -479,6 +479,36 @@
         <div class="ad-pool-list" id="adPrerollPoolList"></div>
       </section>
 
+      <!-- Home-page splash -->
+      <section class="admin-card">
+        <div class="admin-card-head">
+          <h2>🪟 首页弹窗广告 (Splash)</h2>
+          <span class="admin-muted">规范：首次打开首页时全屏弹出 · 关闭倒计时 0–30s · 自动关闭 3–60s · 支持图片 / 视频</span>
+        </div>
+        <p class="admin-muted upload-hint">
+          访客在一次浏览会话中首次打开首页时弹出一次（关闭浏览器后再访问会重新弹出）；多条素材时每次随机展示一条。<br />
+          关闭按钮在「关闭倒计时」结束后才可点击，到「自动关闭」秒数时弹窗自动消失。
+        </p>
+        <div class="form-grid">
+          <label class="admin-check">
+            <input id="adSplashEnabled" type="checkbox" /> 启用
+          </label>
+          <label class="form-field">
+            <span>关闭倒计时 秒 (0–30)</span>
+            <input id="adSplashSkipAfter" type="number" min="0" max="30" />
+          </label>
+          <label class="form-field">
+            <span>自动关闭 秒 (3–60)</span>
+            <input id="adSplashDuration" type="number" min="3" max="60" />
+          </label>
+        </div>
+        <div class="ad-pool-head">
+          <span>广告池（每次随机展示一条）</span>
+          <button type="button" class="btn-secondary btn-sm" data-add-ad-item="splash">＋ 添加素材</button>
+        </div>
+        <div class="ad-pool-list" id="adSplashPoolList"></div>
+      </section>
+
       <div class="upload-submit-row">
         <button id="adsCfgSaveBtn" class="btn-primary" type="button">💾 保存广告配置</button>
         <button id="adsCfgReloadBtn" class="btn-secondary" type="button">刷新</button>
@@ -606,7 +636,36 @@
     </div>
   </template>
 
+  <!-- Template: one 首页弹窗广告 pool item (cloned by JS) -->
+  <template id="adPoolItemSplashTpl">
+    <div class="ad-pool-item" data-ad-item>
+      <div class="form-grid">
+        <label class="form-field">
+          <span>类型</span>
+          <select data-f="type">
+            <option value="image">图片</option>
+            <option value="video">视频</option>
+          </select>
+        </label>
+        <label class="form-field form-field-wide">
+          <span>素材地址 (mediaUrl) *</span>
+          <input type="text" data-f="mediaUrl" placeholder="https://.../splash.jpg 或 .mp4" />
+        </label>
+        <label class="form-field form-field-wide">
+          <span>跳转链接 (clickUrl)</span>
+          <input type="text" data-f="clickUrl" placeholder="https://..." />
+        </label>
+        <label class="form-field form-field-wide">
+          <span>上传素材到 COS（自动填入 mediaUrl）</span>
+          <input type="file" data-f-upload accept="image/*,video/*" />
+          <span class="upload-status" data-upload-status></span>
+        </label>
+      </div>
+      <button type="button" class="ad-pool-del" data-del-ad-item>✕ 删除此素材</button>
+    </div>
+  </template>
+
   <script src="videos.js?v=20261040"></script>
-  <script src="admin.js?v=20261226"></script>
+  <script src="admin.js?v=20261227"></script>
 </body>
 </html>
