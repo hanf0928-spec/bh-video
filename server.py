@@ -133,7 +133,7 @@ AD_EVENTS = ("impression", "click")
 # (i.e. the minimum time a creative must stay visible before the
 # viewer can dismiss it).
 AD_SPECS = {
-    "topBanner": {"width": (320, 1920), "height": (60, 300), "skipAfter": (0, 30)},
+    "topBanner": {"width": (320, 1920), "height": (150, 300), "skipAfter": (0, 30)},
     "preRoll": {"skipAfter": (0, 60)},
 }
 
