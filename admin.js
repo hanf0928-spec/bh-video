@@ -1074,6 +1074,7 @@
     if (delBtn) {
       delBtn.addEventListener("click", function () {
         row.remove();
+        updateAdPoolEmpty(slotName);
       });
     }
     const uploadInput = row.querySelector("[data-f-upload]");
@@ -1085,6 +1086,30 @@
       });
     }
     list.appendChild(row);
+    updateAdPoolEmpty(slotName);
+  }
+
+  /** Show a prominent "add first creative" button while a slot's pool
+   *  list is empty, so an empty pool is never just a blank area. */
+  function updateAdPoolEmpty(slotName) {
+    const list = document.getElementById(AD_POOL_LIST_IDS[slotName]);
+    if (!list) return;
+    const hasItems = !!list.querySelector("[data-ad-item]");
+    let empty = list.querySelector("[data-ad-pool-empty]");
+    if (hasItems) {
+      if (empty) empty.remove();
+      return;
+    }
+    if (empty) return;
+    empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "ad-pool-empty";
+    empty.setAttribute("data-ad-pool-empty", "");
+    empty.textContent = "＋ 暂无素材，点击添加第一个素材（图片 / 视频）";
+    empty.addEventListener("click", function () {
+      addAdPoolItem(slotName, null);
+    });
+    list.appendChild(empty);
   }
 
   /** Clear + repopulate one slot's pool list from a saved pool array. */
@@ -1096,6 +1121,7 @@
     (pool || []).forEach(function (item) {
       addAdPoolItem(slotName, item);
     });
+    updateAdPoolEmpty(slotName);
   }
 
   /** Read one slot's pool rows back into an array of plain objects

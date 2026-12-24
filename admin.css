@@ -733,6 +733,24 @@
   gap: 10px;
 }
 
+.ad-pool-empty {
+  width: 100%;
+  padding: 22px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.ad-pool-empty:hover {
+  border-color: #ff4d6d;
+  color: #ff4d6d;
+}
+
 .ad-pool-item {
   border: 1px solid var(--border);
   border-radius: 10px;
