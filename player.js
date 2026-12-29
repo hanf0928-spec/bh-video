@@ -909,6 +909,13 @@
 
     if (shouldPreRoll && Ads && typeof Ads.playPreRoll === "function") {
       try { video.pause(); } catch (_) {}
+      // iOS native <video> fullscreen (webkitEnterFullscreen fallback)
+      // is an OS surface no page overlay can draw over — drop out of it
+      // so the pre-roll is actually visible. (Element fullscreen on
+      // #feed needs nothing here: ads.js mounts the overlay inside it.)
+      if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === "function") {
+        try { video.webkitExitFullscreen(); } catch (_) {}
+      }
       Ads.playPreRoll().finally(() => {
         if (
           item.classList.contains("is-active") &&

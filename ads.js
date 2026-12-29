@@ -506,6 +506,71 @@
     window.open(url, "_blank", "noopener");
   }
 
+  /* ---------- Overlay host (fullscreen-aware) ---------- */
+
+  function currentFullscreenElement() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      null
+    );
+  }
+
+  // While an element is fullscreen the browser renders ONLY that
+  // element's subtree (top layer) — an overlay appended to <body> is
+  // in the DOM but invisible. So full-screen ad overlays are mounted
+  // into the fullscreen element when there is one, and re-parented
+  // whenever fullscreen is entered/exited while they're still open.
+  const liveOverlays = new Set();
+
+  function overlayHost() {
+    return currentFullscreenElement() || document.body;
+  }
+
+  function resumeOverlayVideos(overlay) {
+    overlay.querySelectorAll("video").forEach(function (v) {
+      try {
+        const p = v.play();
+        if (p && typeof p.catch === "function") p.catch(function () {});
+      } catch (_) {}
+    });
+  }
+
+  function mountOverlay(overlay) {
+    overlayHost().appendChild(overlay);
+    liveOverlays.add(overlay);
+  }
+
+  function unmountOverlay(overlay) {
+    liveOverlays.delete(overlay);
+    try { overlay.remove(); } catch (_) {}
+  }
+
+  function rehostOverlays() {
+    const host = overlayHost();
+    liveOverlays.forEach(function (overlay) {
+      if (!overlay.isConnected) {
+        liveOverlays.delete(overlay);
+        return;
+      }
+      if (overlay.parentNode !== host) {
+        host.appendChild(overlay);
+        resumeOverlayVideos(overlay);
+      }
+    });
+  }
+
+  [
+    "fullscreenchange",
+    "webkitfullscreenchange",
+    "mozfullscreenchange",
+    "MSFullscreenChange",
+  ].forEach(function (evt) {
+    document.addEventListener(evt, rehostOverlays);
+  });
+
   /**
    * Fire-and-forget telemetry — reports an ad impression / click to
    * the backend so the admin dashboard can aggregate CTRs.
@@ -816,7 +881,7 @@
           if (isVideo) {
             try { media.pause(); } catch (_) {}
           }
-          overlay.remove();
+          unmountOverlay(overlay);
           resolve(true);
         }
 
@@ -888,7 +953,7 @@
         inner.appendChild(learnBtn);
         inner.appendChild(skipBtn);
         overlay.appendChild(inner);
-        document.body.appendChild(overlay);
+        mountOverlay(overlay);
         trackAd("preroll", "impression");
 
         // Some browsers need an explicit play() after mount. If it fails
@@ -1015,7 +1080,7 @@
       if (isVideo) {
         try { media.pause(); } catch (_) {}
       }
-      try { overlay.remove(); } catch (_) {}
+      unmountOverlay(overlay);
     }
 
     closeBtn.addEventListener("click", function (e) {
@@ -1041,7 +1106,7 @@
     inner.appendChild(tag);
     inner.appendChild(closeBtn);
     overlay.appendChild(inner);
-    body.appendChild(overlay);
+    mountOverlay(overlay);
     trackAd("splash", "impression");
 
     if (isVideo) {
